@@ -1488,8 +1488,11 @@
       retranscribeBtn.classList.toggle("hidden", isActiveStage);
     }
 
+    const hasAudio = task.duration_ms > 0;
+    const hasSubtitles = (task.subtitles || []).length > 0;
+
     const canRetranslate =
-      (task.subtitles || []).length > 0 &&
+      hasSubtitles &&
       ["completed", "partial_failed", "failed"].includes(task.stage);
     el("retranslateBtn").classList.toggle("hidden", !canRetranslate);
 
@@ -1515,8 +1518,6 @@
     }
 
     // Audio player loading (load once audio.mp3 exists)
-    const hasAudio = task.duration_ms > 0;
-    const hasSubtitles = (task.subtitles || []).length > 0;
     el("playerExportCard").classList.toggle("hidden", !(hasAudio || hasSubtitles));
     el("editorCard").classList.toggle("hidden", !hasSubtitles);
 
