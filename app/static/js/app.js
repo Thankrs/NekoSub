@@ -11,9 +11,15 @@
     scannedFiles: [],
     queueStatus: null,
     queuePollTimer: null,
+    queuePollInFlight: false,
     batchRoutesSupported: true,
     selectedExportTaskIds: new Set(),
     lastTasksList: [],
+    lastHistorySig: "",
+    lastChunksSig: "",
+    lastSubtitlesRenderKey: "",
+    lastSubtitlesContentHash: "",
+    subtitleRowRefs: new Map(),
     defaultExportDir: "D:\\AG\\exports",
     lastExportedDir: "",
     currentTaskId: null,
@@ -1255,9 +1261,14 @@
 
   function ensureQueuePolling(shouldPoll) {
     if (shouldPoll && !state.queuePollTimer) {
-      state.queuePollTimer = setInterval(() => {
-        refreshQueueStatus();
-        refreshTaskHistory();
+      state.queuePollTimer = setInterval(async () => {
+        if (state.queuePollInFlight) return;
+        state.queuePollInFlight = true;
+        try {
+          await Promise.all([refreshQueueStatus(), refreshTaskHistory()]);
+        } finally {
+          state.queuePollInFlight = false;
+        }
       }, 2500);
     } else if (!shouldPoll && state.queuePollTimer) {
       clearInterval(state.queuePollTimer);
@@ -1352,6 +1363,21 @@
       const items = await apiJson("/api/tasks");
       state.lastTasksList = items || [];
       updateSelectionCounters();
+
+      const selSig = Array.from(state.selectedExportTaskIds).sort().join(",");
+      const histSig =
+        `${state.currentTaskId || ""}|${selSig}|` +
+        state.lastTasksList
+          .map((it) => {
+            const tu = it.token_usage || {};
+            const tok = (tu.input_tokens || 0) + (tu.output_tokens || 0) + (tu.thinking_tokens || 0);
+            return `${it.task_id}:${it.stage}:${it.subtitle_count}:${it.duration_ms || 0}:${it.sidecar_exported_path || ""}:${tok}:${tu.saved_audio_ms || 0}`;
+          })
+          .join(";");
+      if (histSig === state.lastHistorySig) {
+        return;
+      }
+      state.lastHistorySig = histSig;
 
       if (!items.length) {
         listEl.innerHTML = '<div class="empty-muted">暂无历史任务</div>';
@@ -1457,6 +1483,10 @@
     closeEventSource();
     state.currentTaskId = taskId;
     state.activeCueIndex = null;
+    state.lastChunksSig = "";
+    state.lastSubtitlesRenderKey = "";
+    state.lastSubtitlesContentHash = "";
+    state.subtitleRowRefs.clear();
 
     el("welcomeCard").classList.add("hidden");
     el("taskPanel").classList.remove("hidden");
@@ -1614,20 +1644,28 @@
     if (el("exportSoftVideoBtn")) el("exportSoftVideoBtn").classList.toggle("hidden", !canExportVideo);
     if (el("exportHardVideoBtn")) el("exportHardVideoBtn").classList.toggle("hidden", !canExportVideo);
 
-    // Chunks grid
+    // Chunks grid (skip rebuild if unchanged)
     const chunksEl = el("chunksContainer");
-    if ((task.chunks || []).length > 0) {
+    const chunksArr = task.chunks || [];
+    if (chunksArr.length > 0) {
       chunksEl.classList.remove("hidden");
-      chunksEl.innerHTML = "";
-      for (const c of task.chunks) {
-        const pill = document.createElement("div");
-        pill.className = `chunk-pill ${c.status}`;
-        const label = c.status === "completed" ? "完成" : c.status === "processing" ? "处理中" : c.status === "failed" ? "失败" : "等待";
-        pill.textContent = `切片 ${c.index + 1} (${formatShortMs(c.offset_ms)}-${formatShortMs(c.end_ms)}) · ${label}`;
-        if (c.error) pill.title = c.error;
-        chunksEl.appendChild(pill);
+      const chunksSig =
+        `${task.task_id}|` +
+        chunksArr.map((c) => `${c.index}:${c.status}:${c.offset_ms}:${c.end_ms}:${c.error || ""}`).join(";");
+      if (chunksSig !== state.lastChunksSig) {
+        state.lastChunksSig = chunksSig;
+        chunksEl.innerHTML = "";
+        for (const c of chunksArr) {
+          const pill = document.createElement("div");
+          pill.className = `chunk-pill ${c.status}`;
+          const label = c.status === "completed" ? "完成" : c.status === "processing" ? "处理中" : c.status === "failed" ? "失败" : "等待";
+          pill.textContent = `切片 ${c.index + 1} (${formatShortMs(c.offset_ms)}-${formatShortMs(c.end_ms)}) · ${label}`;
+          if (c.error) pill.title = c.error;
+          chunksEl.appendChild(pill);
+        }
       }
     } else {
+      state.lastChunksSig = "";
       chunksEl.classList.add("hidden");
     }
 
@@ -1646,13 +1684,31 @@
     updateMascotForTask(task);
   }
 
+  function computeSubtitlesHash(list) {
+    let h = 2166136261;
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      const str = `${s.index}|${s.start_ms}|${s.end_ms}|${s.original || ""}|${s.translation || ""}`;
+      for (let j = 0; j < str.length; j++) {
+        h ^= str.charCodeAt(j);
+        h = Math.imul(h, 16777619);
+      }
+    }
+    return `${list.length}:${h >>> 0}`;
+  }
+
   function renderSubtitlesList() {
     const task = state.currentTask;
     const listEl = el("subtitleList");
     const countBadge = el("subtitleCountBadge");
     if (!task || !task.subtitles || !task.subtitles.length) {
-      listEl.innerHTML = "";
-      countBadge.textContent = "0 条";
+      if (state.lastSubtitlesRenderKey !== "__empty__") {
+        state.lastSubtitlesRenderKey = "__empty__";
+        state.lastSubtitlesContentHash = "";
+        state.subtitleRowRefs.clear();
+        listEl.innerHTML = "";
+        countBadge.textContent = "0 条";
+      }
       return;
     }
 
@@ -1669,6 +1725,41 @@
       ? `${filtered.length} / ${task.subtitles.length} 条`
       : `${task.subtitles.length} 条`;
 
+    const firstIdx = filtered.length ? filtered[0].index : "";
+    const lastIdx = filtered.length ? filtered[filtered.length - 1].index : "";
+    const renderKey = `${task.task_id}|${q}|${filtered.length}|${firstIdx}|${lastIdx}`;
+    const contentHash = computeSubtitlesHash(filtered);
+
+    // Nothing changed at all -> skip DOM work completely (0ms)
+    if (renderKey === state.lastSubtitlesRenderKey && contentHash === state.lastSubtitlesContentHash) {
+      return;
+    }
+
+    // Same structure (e.g. batch translation filling in translations) -> update values in-place without rebuilding DOM
+    if (
+      renderKey === state.lastSubtitlesRenderKey &&
+      state.subtitleRowRefs.size === filtered.length
+    ) {
+      const activeEl = document.activeElement;
+      for (const seg of filtered) {
+        const ref = state.subtitleRowRefs.get(seg.index);
+        if (!ref) continue;
+        const origVal = seg.original || "";
+        const transVal = seg.translation || "";
+        if (ref.origInput !== activeEl && ref.origInput.value !== origVal) {
+          ref.origInput.value = origVal;
+        }
+        if (ref.transInput !== activeEl && ref.transInput.value !== transVal) {
+          ref.transInput.value = transVal;
+        }
+      }
+      state.lastSubtitlesContentHash = contentHash;
+      return;
+    }
+
+    state.lastSubtitlesRenderKey = renderKey;
+    state.lastSubtitlesContentHash = contentHash;
+    state.subtitleRowRefs.clear();
     listEl.innerHTML = "";
     const frag = document.createDocumentFragment();
 
@@ -1726,6 +1817,8 @@
       });
       transWrap.appendChild(transLabel);
       transWrap.appendChild(transInput);
+
+      state.subtitleRowRefs.set(seg.index, { origInput, transInput });
 
       fields.appendChild(origWrap);
       fields.appendChild(transWrap);

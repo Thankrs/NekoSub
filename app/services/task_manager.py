@@ -7,6 +7,7 @@ import inspect
 import json
 import re
 import shutil
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -69,7 +70,7 @@ class TaskManager:
         self.settings = settings_manager
         self.tasks_dir = settings_manager.tasks_dir
         self._tasks: dict[str, TaskState] = {}
-        self._subscribers: dict[str, set[asyncio.Queue[str]]] = {}
+        self._subscribers: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[str]]]] = {}
         self._active_jobs: dict[str, asyncio.Task[None]] = {}
         self._pending_queue: list[tuple[str, bool]] = []
         self._queue_paused: bool = False
@@ -161,22 +162,45 @@ class TaskManager:
         state.updated_at = _now_iso()
         task_dir = self._task_dir(state.task_id)
         task_dir.mkdir(parents=True, exist_ok=True)
+        payload = state.model_dump_json()
         self._state_path(state.task_id).write_text(
-            state.model_dump_json(indent=2),
+            payload,
             encoding="utf-8",
         )
-        self._broadcast(state)
+        self._broadcast(state, payload=payload)
 
-    def _broadcast(self, state: TaskState) -> None:
-        queues = self._subscribers.get(state.task_id)
-        if not queues:
+    def _broadcast(self, state: TaskState, payload: Optional[str] = None) -> None:
+        subs = self._subscribers.get(state.task_id)
+        if not subs:
             return
-        payload = state.model_dump_json()
-        for q in list(queues):
+        data = payload if payload is not None else state.model_dump_json()
+
+        def _push_latest(q: asyncio.Queue[str], item: str) -> None:
+            if q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
             try:
-                q.put_nowait(payload)
+                q.put_nowait(item)
             except asyncio.QueueFull:
                 pass
+
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+
+        for loop, q in list(subs):
+            if loop.is_closed():
+                continue
+            if current_loop is loop:
+                _push_latest(q, data)
+            else:
+                try:
+                    loop.call_soon_threadsafe(_push_latest, q, data)
+                except RuntimeError:
+                    pass
 
     def list_tasks(self) -> list[TaskSummary]:
         items = sorted(
@@ -1127,13 +1151,27 @@ class TaskManager:
                         )
                         self._save_state(state)
 
-                        def _on_whisper_pct(pct_val: int, idx_now: int = chunk_idx, base_done: int = done_before) -> None:
+                        running_loop = asyncio.get_running_loop()
+                        last_emit_ts = [0.0]
+
+                        def _apply_whisper_pct(pct_val: int, idx_now: int = chunk_idx, base_done: int = done_before) -> None:
                             frac = (base_done + pct_val / 100.0) / total_chunks
                             state.progress_pct = round(24.0 + frac * transcribe_span, 1)
                             state.status_message = (
                                 f"[{dev_tag}] Whisper Large-v3 正在听写第 {idx_now + 1}/{total_chunks} 段 ({pct_val}%)..."
                             )
-                            self._save_state(state)
+                            state.updated_at = _now_iso()
+                            self._broadcast(state)
+
+                        def _on_whisper_pct(pct_val: int) -> None:
+                            now_ts = time.monotonic()
+                            if pct_val < 100 and (now_ts - last_emit_ts[0]) < 0.45:
+                                return
+                            last_emit_ts[0] = now_ts
+                            try:
+                                running_loop.call_soon_threadsafe(_apply_whisper_pct, pct_val)
+                            except RuntimeError:
+                                pass
 
                         try:
                             items = await whisper_service.transcribe_chunk_with_whisper(
@@ -1364,9 +1402,11 @@ class TaskManager:
 
     async def subscribe(self, task_id: str) -> AsyncGenerator[str, None]:
         state = self.get_task(task_id)
-        queue: asyncio.Queue[str] = asyncio.Queue(maxsize=64)
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[str] = asyncio.Queue(maxsize=16)
+        entry = (loop, queue)
         subs = self._subscribers.setdefault(task_id, set())
-        subs.add(queue)
+        subs.add(entry)
         try:
             # Emit initial snapshot immediately
             yield f"data: {state.model_dump_json()}\n\n"
@@ -1377,6 +1417,6 @@ class TaskManager:
                 except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"
         finally:
-            subs.discard(queue)
+            subs.discard(entry)
             if not subs:
                 self._subscribers.pop(task_id, None)

@@ -97,12 +97,12 @@ async def system_status() -> SystemStatusResponse:
 
 @router.get("/system/cache-stats", response_model=CacheStatsResponse)
 async def get_cache_stats(request: Request) -> CacheStatsResponse:
-    return _get_manager(request).get_cache_stats()
+    return await asyncio.to_thread(_get_manager(request).get_cache_stats)
 
 
 @router.post("/system/cleanup-cache", response_model=CacheCleanupResponse)
 async def cleanup_cache(request: Request) -> CacheCleanupResponse:
-    return _get_manager(request).cleanup_completed_media_cache()
+    return await asyncio.to_thread(_get_manager(request).cleanup_completed_media_cache)
 
 
 def _pick_folder_native_sync(title: str, initial_dir: str) -> Optional[str]:
