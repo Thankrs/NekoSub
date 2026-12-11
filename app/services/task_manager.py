@@ -804,12 +804,15 @@ class TaskManager:
         batch_size = 80
         cooldown_s = 0.0
         if prov == "ollama":
+            # Local Ollama defaults to 4096 ctx; 20~30 lines/batch avoids context truncation & ReadTimeout
             if state.options.gpu_load_mode == "balanced":
-                batch_size = 45
+                batch_size = 25
                 cooldown_s = 4.0
             elif state.options.gpu_load_mode == "quiet":
-                batch_size = 25
+                batch_size = 18
                 cooldown_s = 10.0
+            else:
+                batch_size = 30
         batches = [
             segments_to_translate[i : i + batch_size]
             for i in range(0, len(segments_to_translate), batch_size)

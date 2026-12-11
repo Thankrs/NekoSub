@@ -24,6 +24,9 @@ from app.services.proc_utils import hidden_subprocess_kwargs
 _THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 _LINE_PAIR_RE = re.compile(r"^\s*#?(\d+)\s*[|｜:\t]\s*(.+?)\s*$")
+_PARTIAL_JSON_ITEM_RE = re.compile(
+    r'\{\s*"(?:i|index|id)"\s*:\s*(\d+)\s*,\s*"(?:t|translation|text)"\s*:\s*"((?:\\.|[^"\\])*)"\s*\}'
+)
 
 
 def _ollama_origin(base_url: str) -> Optional[str]:
@@ -188,7 +191,19 @@ def parse_translation_response_text(raw_text: str, valid_indices: set[int]) -> d
             if result:
                 return result
 
-    # Fallback: line-by-line `1|译文` parsing (helpful for smaller local Ollama models)
+    # Fallback 1: recover individual valid JSON objects if array was truncated at end
+    for m in _PARTIAL_JSON_ITEM_RE.finditer(cleaned):
+        try:
+            idx = int(m.group(1))
+            trans = json.loads(f'"{m.group(2)}"').strip()
+        except Exception:
+            continue
+        if idx in valid_indices and trans:
+            result[idx] = trans
+    if result:
+        return result
+
+    # Fallback 2: line-by-line `1|译文` parsing (helpful for smaller local Ollama models)
     for line in cleaned.splitlines():
         m = _LINE_PAIR_RE.match(line)
         if m:
@@ -286,8 +301,9 @@ async def _openai_compatible_translate_once(
         "temperature": 0.2,
     }
 
+    read_timeout = 600.0 if provider == "ollama" else 180.0
     async with httpx.AsyncClient(
-        timeout=httpx.Timeout(180.0, connect=20.0),
+        timeout=httpx.Timeout(read_timeout, connect=20.0),
         follow_redirects=True,
     ) as client:
         resp = await client.post(f"{norm_base}/chat/completions", headers=headers, json=body)

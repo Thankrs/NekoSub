@@ -155,6 +155,15 @@ def diagnose_error(exc: Exception | str) -> ErrorDiagnosis:
             user_message="无法连接本地 Ollama 服务（127.0.0.1:11434）。请先启动 Ollama 软件并确认已下载对应本地翻译模型，或切换为其他在线翻译 API。",
         )
 
+    if isinstance(exc, httpx.ReadTimeout) or "readtimeout" in low:
+        return ErrorDiagnosis(
+            retryable=True,
+            retry_delay_s=3.0,
+            abort_task=False,
+            retry_message="等待 AI 模型生成译文超时（单批文本较长或模型首次加载较慢），正在自动重试...",
+            user_message="等待 AI 模型生成译文超时。如果是本地 Ollama 模型，建议切换为更轻快的 qwen2.5:7b 或稍后点击「仅重新翻译」继续。",
+        )
+
     if isinstance(exc, (httpx.TransportError, httpx.TimeoutException, TimeoutError, ConnectionError)) or any(
         k in low
         for k in (
