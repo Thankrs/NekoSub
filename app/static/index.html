@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>🌸 喵音字幕工坊 · Gemini 音视频字幕提取与 AI 翻译</title>
   <link rel="icon" type="image/x-icon" href="/static/img/mascot.ico" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=8" />
 </head>
 <body>
   <!-- Subtle Floating Kawaii Background Decorations -->
@@ -141,12 +141,15 @@
           <!-- Tab B: Local Folder Zero-Copy Import -->
           <div id="localModePane" class="hidden">
             <div class="form-group">
-              <label for="localPathInput">本地文件夹或音视频路径（免复制大文件）</label>
+              <div class="label-row">
+                <label for="localPathInput">本地文件夹（免复制大文件）</label>
+                <button type="button" id="pickLocalFolderBtn" class="btn btn-sm btn-primary">📁 选择文件夹</button>
+              </div>
               <div class="input-with-btn">
                 <input
                   type="text"
                   id="localPathInput"
-                  placeholder="例：D:\Videos\课程合集（可直接粘贴资源管理器路径）"
+                  placeholder="点击右上角「📁 选择文件夹」或直接粘贴路径"
                   autocomplete="off"
                 />
                 <button type="button" id="scanLocalBtn" class="btn btn-sm btn-secondary">扫描</button>
@@ -358,7 +361,28 @@
           </div>
 
           <div class="form-group">
-            <label for="glossaryInput">自定义术语表 / 背景说明（可选）</label>
+            <div class="label-row">
+              <label for="glossaryInput">自定义术语表 / 背景说明（可选）</label>
+              <div class="inline-actions">
+                <button type="button" id="toggleSavePresetBtn" class="btn-link">💾 存为预设</button>
+                <button type="button" id="deleteGlossaryPresetBtn" class="btn-link danger-link hidden">删除预设</button>
+              </div>
+            </div>
+            <div class="preset-select-row">
+              <select id="glossaryPresetSelect" title="快速套用不同视频类型的术语与背景预设">
+                <option value="">— 选择术语预设（不同视频类型一键切换）—</option>
+              </select>
+            </div>
+            <div id="savePresetBar" class="save-preset-bar hidden">
+              <input
+                type="text"
+                id="presetNameInput"
+                placeholder="输入预设名称，例：医学纪录片 / 日剧字幕"
+                autocomplete="off"
+              />
+              <button type="button" id="confirmSavePresetBtn" class="btn btn-sm btn-primary">保存</button>
+              <button type="button" id="cancelSavePresetBtn" class="btn btn-sm btn-ghost">取消</button>
+            </div>
             <textarea
               id="glossaryInput"
               rows="3"
@@ -625,15 +649,18 @@
               打包下载为 .ZIP 压缩包
             </button>
             <div class="folder-export-box">
-              <div class="field-hint" style="margin-bottom: 6px;">或免解压直接批量写入本地文件夹：</div>
+              <div class="field-hint" style="margin-bottom: 6px;">或免解压直接批量写入自定义本地文件夹：</div>
               <div class="input-with-btn">
                 <input
                   type="text"
                   id="modalExportDirInput"
-                  placeholder="例：D:\AG\exports"
+                  placeholder="点击「浏览」选择任意目标文件夹"
                   autocomplete="off"
                 />
-                <button type="button" id="modalExportFolderBtn" class="btn btn-secondary">
+                <button type="button" id="pickExportDirBtn" class="btn btn-sm btn-secondary" title="打开文件管理器选择导出目录">
+                  📁 浏览
+                </button>
+                <button type="button" id="modalExportFolderBtn" class="btn btn-primary">
                   导出到文件夹
                 </button>
               </div>
@@ -653,6 +680,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/js/app.js?v=7"></script>
+  <script src="/static/js/app.js?v=8"></script>
 </body>
 </html>

@@ -8,6 +8,8 @@ import mimetypes
 import os
 import re
 import shutil
+import subprocess
+import sys
 import webbrowser
 import zipfile
 from pathlib import Path
@@ -31,10 +33,14 @@ from app.models import (
     ExportMode,
     FindReplaceRequest,
     FindReplaceResponse,
+    GlossaryPreset,
+    GlossaryPresetSaveRequest,
     LocalBatchImportRequest,
     LocalFolderScanRequest,
     LocalFolderScanResponse,
     OpenFolderRequest,
+    PickFolderRequest,
+    PickFolderResponse,
     RetranslateRequest,
     RetryTaskRequest,
     ScannedMediaFile,
@@ -94,6 +100,96 @@ async def get_cache_stats(request: Request) -> CacheStatsResponse:
 @router.post("/system/cleanup-cache", response_model=CacheCleanupResponse)
 async def cleanup_cache(request: Request) -> CacheCleanupResponse:
     return _get_manager(request).cleanup_completed_media_cache()
+
+
+def _pick_folder_native_sync(title: str, initial_dir: str) -> Optional[str]:
+    clean_init = (initial_dir or "").strip().strip('"').strip("'")
+    init_dir = str(Path(clean_init).expanduser()) if clean_init and Path(clean_init).expanduser().is_dir() else ""
+
+    # 1. Prefer PyWebView native Windows Explorer folder dialog when running as desktop EXE
+    try:
+        webview_mod = sys.modules.get("webview")
+        if webview_mod is not None and getattr(webview_mod, "windows", None):
+            win = webview_mod.windows[0]
+            dialog_type = getattr(getattr(webview_mod, "FileDialog", None), "FOLDER", 20)
+            res = win.create_file_dialog(dialog_type, directory=init_dir)
+            if isinstance(res, (list, tuple)) and res:
+                return str(res[0])
+            if isinstance(res, str) and res.strip():
+                return res.strip()
+            return None
+    except Exception:
+        pass
+
+    # 2. Fallback for browser mode on Windows: TopMost WinForms FolderBrowserDialog via PowerShell STA
+    if os.name == "nt":
+        safe_title = (title or "选择文件夹").replace("'", "''")
+        safe_init = init_dir.replace("'", "''")
+        ps_script = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$owner = New-Object System.Windows.Forms.Form; "
+            "$owner.TopMost = $true; $owner.StartPosition = 'CenterScreen'; "
+            "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            f"$dlg.Description = '{safe_title}'; "
+            "$dlg.UseDescriptionForTitle = $true; "
+            "$dlg.ShowNewFolderButton = $true; "
+            + (f"$dlg.SelectedPath = '{safe_init}'; " if safe_init else "")
+            + "if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) "
+            "{ [Console]::Write($dlg.SelectedPath) }; "
+            "$owner.Dispose()"
+        )
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            check=False,
+            creationflags=creation_flags,
+        )
+        chosen = (proc.stdout or "").strip()
+        return chosen or None
+
+    return None
+
+
+@router.post("/system/pick-folder", response_model=PickFolderResponse)
+async def pick_local_folder(payload: PickFolderRequest = Body(default_factory=PickFolderRequest)) -> PickFolderResponse:
+    chosen = await asyncio.to_thread(_pick_folder_native_sync, payload.title, payload.initial_dir)
+    if not chosen:
+        return PickFolderResponse(path=None, cancelled=True)
+    return PickFolderResponse(path=chosen, cancelled=False)
+
+
+@router.get("/glossary-presets", response_model=list[GlossaryPreset])
+async def list_glossary_presets(request: Request) -> list[GlossaryPreset]:
+    return _get_settings(request).list_glossary_presets()
+
+
+@router.post("/glossary-presets", response_model=list[GlossaryPreset])
+async def save_glossary_preset(
+    request: Request,
+    payload: GlossaryPresetSaveRequest,
+) -> list[GlossaryPreset]:
+    try:
+        return _get_settings(request).save_glossary_preset(
+            name=payload.name,
+            content=payload.content,
+            preset_id=payload.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/glossary-presets/{preset_id}", response_model=list[GlossaryPreset])
+async def delete_glossary_preset(request: Request, preset_id: str) -> list[GlossaryPreset]:
+    try:
+        return _get_settings(request).delete_glossary_preset(preset_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/system/open-browser")
@@ -868,8 +964,9 @@ async def export_batch_zip(
 
 
 @router.get("/batch/default-export-dir")
-async def get_default_export_dir() -> dict[str, str]:
-    return {"default_output_dir": str(BASE_DIR / "exports")}
+async def get_default_export_dir(request: Request) -> dict[str, str]:
+    saved_dir = _get_settings(request).get_last_export_dir()
+    return {"default_output_dir": saved_dir or str(BASE_DIR / "exports")}
 
 
 @router.post("/batch/export-folder", response_model=BatchFolderExportResponse)
@@ -915,6 +1012,7 @@ async def export_batch_folder(
                 ) from exc
             exported_files.append(str(out_path))
 
+    _get_settings(request).set_last_export_dir(str(target_dir))
     return BatchFolderExportResponse(
         output_dir=str(target_dir),
         exported_files=exported_files,

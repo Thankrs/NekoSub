@@ -5,6 +5,7 @@
     config: null,
     whisperStatus: null,
     whisperPollTimer: null,
+    glossaryPresets: [],
     models: [],
     pendingFiles: [],
     scannedFiles: [],
@@ -817,6 +818,181 @@
     btn.disabled = checked.length === 0;
     btn.textContent =
       checked.length > 0 ? `加入批量队列（已选 ${checked.length} 个）` : "加入批量队列";
+  }
+
+  async function pickFolderViaDialog(title, initialDir = "") {
+    const res = await apiJson("/api/system/pick-folder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, initial_dir: initialDir || "" }),
+    });
+    if (res.cancelled || !res.path) return null;
+    return res.path;
+  }
+
+  async function pickAndScanLocalFolder() {
+    const btn = el("pickLocalFolderBtn");
+    const orig = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "等待选择...";
+    }
+    try {
+      const current = (el("localPathInput").value || "").trim();
+      const chosen = await pickFolderViaDialog("选择要批量导入的音视频文件夹", current);
+      if (chosen) {
+        el("localPathInput").value = chosen;
+        await scanLocalFolder();
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
+
+  async function pickBatchExportFolder() {
+    const btn = el("pickExportDirBtn");
+    const orig = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "选择中...";
+    }
+    try {
+      const current = (el("modalExportDirInput").value || "").trim() || state.defaultExportDir;
+      const chosen = await pickFolderViaDialog("选择批量导出字幕的目标文件夹", current);
+      if (chosen) {
+        el("modalExportDirInput").value = chosen;
+        state.defaultExportDir = chosen;
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
+
+  // ---- Glossary Presets ----
+  function renderGlossaryPresets(selectId = null) {
+    const sel = el("glossaryPresetSelect");
+    const delBtn = el("deleteGlossaryPresetBtn");
+    if (!sel) return;
+    const prevVal = selectId !== null ? selectId : sel.value;
+    sel.innerHTML = '<option value="">— 选择术语预设（不同视频类型一键切换）—</option>';
+
+    const customs = state.glossaryPresets.filter((p) => !p.builtin);
+    const builtins = state.glossaryPresets.filter((p) => p.builtin);
+
+    if (customs.length) {
+      const grp = document.createElement("optgroup");
+      grp.label = "⭐ 我的自定义预设";
+      for (const p of customs) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = `⭐ ${p.name}`;
+        grp.appendChild(opt);
+      }
+      sel.appendChild(grp);
+    }
+
+    if (builtins.length) {
+      const grp = document.createElement("optgroup");
+      grp.label = "📚 内置常用预设";
+      for (const p of builtins) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.name;
+        grp.appendChild(opt);
+      }
+      sel.appendChild(grp);
+    }
+
+    if (prevVal && state.glossaryPresets.some((p) => p.id === prevVal)) {
+      sel.value = prevVal;
+    } else {
+      sel.value = "";
+    }
+    updateDeletePresetBtnState();
+  }
+
+  function updateDeletePresetBtnState() {
+    const sel = el("glossaryPresetSelect");
+    const delBtn = el("deleteGlossaryPresetBtn");
+    if (!sel || !delBtn) return;
+    const found = state.glossaryPresets.find((p) => p.id === sel.value);
+    delBtn.classList.toggle("hidden", !found || found.builtin);
+  }
+
+  async function loadGlossaryPresets() {
+    try {
+      const list = await apiJson("/api/glossary-presets");
+      state.glossaryPresets = Array.isArray(list) ? list : [];
+      renderGlossaryPresets();
+    } catch (_) {}
+  }
+
+  function applySelectedGlossaryPreset() {
+    const sel = el("glossaryPresetSelect");
+    if (!sel) return;
+    updateDeletePresetBtnState();
+    const found = state.glossaryPresets.find((p) => p.id === sel.value);
+    if (!found) return;
+    el("glossaryInput").value = found.content || "";
+    showToast(`已切换术语预设「${found.name}」`, "info");
+  }
+
+  async function saveCurrentGlossaryAsPreset() {
+    const nameInput = el("presetNameInput");
+    const name = (nameInput.value || "").trim();
+    const content = (el("glossaryInput").value || "").trim();
+    if (!name) {
+      showToast("请先输入预设名称", "error");
+      nameInput.focus();
+      return;
+    }
+    if (!content) {
+      showToast("请先在下方术语表框里填写内容再保存为预设", "error");
+      el("glossaryInput").focus();
+      return;
+    }
+    try {
+      const list = await apiJson("/api/glossary-presets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, content }),
+      });
+      state.glossaryPresets = Array.isArray(list) ? list : [];
+      const saved = state.glossaryPresets.find((p) => !p.builtin && p.name === name);
+      renderGlossaryPresets(saved ? saved.id : "");
+      nameInput.value = "";
+      el("savePresetBar").classList.add("hidden");
+      showToast(`已保存自定义术语预设「${name}」`, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
+  async function deleteSelectedGlossaryPreset() {
+    const sel = el("glossaryPresetSelect");
+    if (!sel || !sel.value) return;
+    const found = state.glossaryPresets.find((p) => p.id === sel.value);
+    if (!found || found.builtin) return;
+    try {
+      const list = await apiJson(`/api/glossary-presets/${encodeURIComponent(found.id)}`, {
+        method: "DELETE",
+      });
+      state.glossaryPresets = Array.isArray(list) ? list : [];
+      renderGlossaryPresets("");
+      showToast(`已删除预设「${found.name}」`, "info");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   }
 
   async function scanLocalFolder() {
@@ -2111,6 +2287,44 @@
       renderPendingFiles();
     });
 
+    if (el("pickLocalFolderBtn")) {
+      el("pickLocalFolderBtn").addEventListener("click", pickAndScanLocalFolder);
+    }
+    if (el("pickExportDirBtn")) {
+      el("pickExportDirBtn").addEventListener("click", pickBatchExportFolder);
+    }
+    if (el("glossaryPresetSelect")) {
+      el("glossaryPresetSelect").addEventListener("change", applySelectedGlossaryPreset);
+    }
+    if (el("toggleSavePresetBtn")) {
+      el("toggleSavePresetBtn").addEventListener("click", () => {
+        const bar = el("savePresetBar");
+        bar.classList.toggle("hidden");
+        if (!bar.classList.contains("hidden")) {
+          el("presetNameInput").focus();
+        }
+      });
+    }
+    if (el("cancelSavePresetBtn")) {
+      el("cancelSavePresetBtn").addEventListener("click", () => {
+        el("savePresetBar").classList.add("hidden");
+      });
+    }
+    if (el("confirmSavePresetBtn")) {
+      el("confirmSavePresetBtn").addEventListener("click", saveCurrentGlossaryAsPreset);
+    }
+    if (el("presetNameInput")) {
+      el("presetNameInput").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          saveCurrentGlossaryAsPreset();
+        }
+      });
+    }
+    if (el("deleteGlossaryPresetBtn")) {
+      el("deleteGlossaryPresetBtn").addEventListener("click", deleteSelectedGlossaryPreset);
+    }
+
     el("scanLocalBtn").addEventListener("click", scanLocalFolder);
     el("localPathInput").addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
@@ -2334,6 +2548,7 @@
       checkWhisperStatus(),
       refreshCacheStats(),
       loadConfig(),
+      loadGlossaryPresets(),
       refreshTaskHistory(),
       refreshQueueStatus(),
     ]);

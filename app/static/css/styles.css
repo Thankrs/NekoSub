@@ -663,6 +663,32 @@ input:focus, select:focus, textarea:focus {
   text-decoration: underline;
 }
 
+.danger-link {
+  color: var(--danger);
+}
+
+.preset-select-row {
+  margin-bottom: 6px;
+}
+
+.save-preset-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: var(--surface-soft);
+  border: 1.5px dashed var(--border-strong);
+}
+
+.save-preset-bar input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 9px;
+  font-size: 12px;
+}
+
 /* Mode Tabs & Drop Zone */
 .mode-tabs {
   display: grid;

@@ -139,3 +139,60 @@ def test_ffmpeg_soft_subtitle_muxing_real_video(tmp_path: Path) -> None:
     produced = ffmpeg_service.export_video_with_subtitles(src_mp4, srt_content, out_mkv, burn_mode="soft")
     assert produced.is_file()
     assert produced.stat().st_size > 1000
+
+
+def test_glossary_presets_folder_picker_and_remembered_export_dir(tmp_path: Path, monkeypatch) -> None:
+    from app.api import routes as api_routes
+
+    app = create_app(data_dir=tmp_path / "data", env_file=tmp_path / ".env")
+    manager = app.state.task_manager
+    client = TestClient(app)
+
+    # 1. Built-in presets loaded by default
+    r_list = client.get("/api/glossary-presets")
+    assert r_list.status_code == 200
+    presets = r_list.json()
+    assert len(presets) >= 4
+    assert all(p["builtin"] is True for p in presets)
+
+    # 2. Save custom preset & verify persistence
+    r_save = client.post(
+        "/api/glossary-presets",
+        json={"name": "医学纪录片", "content": "Hirudo -> 医蛭；保留拉丁学名"},
+    )
+    assert r_save.status_code == 200
+    saved_list = r_save.json()
+    custom = next(p for p in saved_list if not p["builtin"] and p["name"] == "医学纪录片")
+    assert "医蛭" in custom["content"]
+
+    # Built-in preset cannot be deleted
+    assert client.delete("/api/glossary-presets/builtin_tech_ai").status_code == 400
+    # Custom preset can be deleted
+    r_del = client.delete(f"/api/glossary-presets/{custom['id']}")
+    assert r_del.status_code == 200
+    assert all(p["id"] != custom["id"] for p in r_del.json())
+
+    # 3. Folder picker endpoint (selected & cancelled)
+    monkeypatch.setattr(api_routes, "_pick_folder_native_sync", lambda title, init: str(tmp_path / "chosen_dir"))
+    r_pick = client.post("/api/system/pick-folder", json={"title": "选目录"})
+    assert r_pick.status_code == 200
+    assert r_pick.json() == {"path": str(tmp_path / "chosen_dir"), "cancelled": False}
+
+    monkeypatch.setattr(api_routes, "_pick_folder_native_sync", lambda title, init: None)
+    r_cancel = client.post("/api/system/pick-folder", json={"title": "选目录"})
+    assert r_cancel.status_code == 200
+    assert r_cancel.json() == {"path": None, "cancelled": True}
+
+    # 4. Batch export remembers custom output folder
+    st, _ = manager.create_task("clip.mp4", ".mp4", TranslationOptions())
+    st.stage = "completed"
+    st.subtitles = [SubtitleSegment(index=1, start_ms=0, end_ms=2000, original="Hi", translation="嗨")]
+    manager._save_state(st)
+
+    custom_export = tmp_path / "my_custom_exports"
+    r_exp = client.post(
+        "/api/batch/export-folder",
+        json={"task_ids": [st.task_id], "formats": ["srt"], "output_dir": str(custom_export)},
+    )
+    assert r_exp.status_code == 200
+    assert client.get("/api/batch/default-export-dir").json()["default_output_dir"] == str(custom_export.resolve())

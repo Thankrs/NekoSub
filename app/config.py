@@ -5,12 +5,21 @@ from __future__ import annotations
 import json
 import os
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
 from dotenv import dotenv_values, load_dotenv
 
-from app.models import AsrEngine, ConfigPayload, ConfigResponse, ProviderPublicInfo, TranslationProvider, WhisperDevice
+from app.models import (
+    AsrEngine,
+    ConfigPayload,
+    ConfigResponse,
+    GlossaryPreset,
+    ProviderPublicInfo,
+    TranslationProvider,
+    WhisperDevice,
+)
 
 
 def _resolve_base_dir() -> Path:
@@ -113,6 +122,40 @@ TRANSLATION_PROVIDER_SPECS: dict[str, dict[str, Any]] = {
         "env_key": "CUSTOM_OPENAI_API_KEY",
     },
 }
+
+BUILTIN_GLOSSARY_PRESETS: list[dict[str, str]] = [
+    {
+        "id": "builtin_tech_ai",
+        "name": "🤖 AI / 编程技术课程",
+        "content": (
+            "本视频为计算机与 AI 技术课程；LLM、Agent、Transformer、API、Token、Git、Docker、GPU、Prompt 等术语保留英文或规范译法；"
+            "Attention -> 注意力机制；RAG -> 检索增强生成；Fine-tuning -> 微调。"
+        ),
+    },
+    {
+        "id": "builtin_anime_game",
+        "name": "🎮 二次元 / 游戏实况",
+        "content": (
+            "本视频为二次元动漫或游戏实况；译文风格轻松自然、贴近玩家与二次元社区习惯，"
+            "保留常见游戏术语（Buff、Debuff、Boss、DPS、CD、抽卡、立绘、声优），避免生硬书面语。"
+        ),
+    },
+    {
+        "id": "builtin_movie_vlog",
+        "name": "🎬 影视剧 / 生活 Vlog",
+        "content": (
+            "本视频为生活 Vlog 或影视对话；字幕力求简短口语化、自然顺口，注意保持上下文人物称呼与语气一致，避免直译腔。"
+        ),
+    },
+    {
+        "id": "builtin_finance_talk",
+        "name": "📊 财经 / 访谈播客",
+        "content": (
+            "本视频为商业财经或深度访谈播客；表达专业准确，保留公司及产品原名；"
+            "Fed -> 美联储；CPI -> 消费者物价指数；IPO -> 首次公开募股；ROI -> 投资回报率。"
+        ),
+    },
+]
 
 
 def mask_api_key(key: str) -> str:
@@ -369,3 +412,101 @@ class SettingsManager:
             _write_env_key(self.env_file, "DEFAULT_MODEL", clean_model)
         self._write_json(saved)
         return self.get_config()
+
+    def get_last_export_dir(self) -> str:
+        saved = self._read_json()
+        return str(saved.get("last_export_dir") or "").strip()
+
+    def set_last_export_dir(self, path_str: str) -> None:
+        clean = (path_str or "").strip()
+        if not clean:
+            return
+        saved = self._read_json()
+        saved["last_export_dir"] = clean
+        self._write_json(saved)
+
+    def list_glossary_presets(self) -> list[GlossaryPreset]:
+        saved = self._read_json()
+        raw_custom = saved.get("glossary_presets")
+        custom_list: list[GlossaryPreset] = []
+        if isinstance(raw_custom, list):
+            for entry in raw_custom:
+                if not isinstance(entry, dict):
+                    continue
+                pid = str(entry.get("id") or "").strip()
+                name = str(entry.get("name") or "").strip()
+                content = str(entry.get("content") or "")
+                if pid and name:
+                    custom_list.append(
+                        GlossaryPreset(id=pid, name=name, content=content, builtin=False)
+                    )
+        builtins = [
+            GlossaryPreset(
+                id=item["id"],
+                name=item["name"],
+                content=item["content"],
+                builtin=True,
+            )
+            for item in BUILTIN_GLOSSARY_PRESETS
+        ]
+        return [*custom_list, *builtins]
+
+    def save_glossary_preset(
+        self,
+        name: str,
+        content: str,
+        preset_id: Optional[str] = None,
+    ) -> list[GlossaryPreset]:
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("请输入预设名称")
+        saved = self._read_json()
+        raw_custom = saved.get("glossary_presets")
+        entries: list[dict[str, str]] = (
+            [dict(e) for e in raw_custom if isinstance(e, dict)]
+            if isinstance(raw_custom, list)
+            else []
+        )
+
+        updated = False
+        if preset_id and not preset_id.startswith("builtin_"):
+            for e in entries:
+                if e.get("id") == preset_id:
+                    e["name"] = clean_name
+                    e["content"] = content
+                    updated = True
+                    break
+        if not updated:
+            # Update by matching name if custom preset with same name exists
+            for e in entries:
+                if e.get("name") == clean_name:
+                    e["content"] = content
+                    updated = True
+                    break
+        if not updated:
+            entries.insert(
+                0,
+                {
+                    "id": f"custom_{uuid.uuid4().hex[:8]}",
+                    "name": clean_name,
+                    "content": content,
+                },
+            )
+
+        saved["glossary_presets"] = entries
+        self._write_json(saved)
+        return self.list_glossary_presets()
+
+    def delete_glossary_preset(self, preset_id: str) -> list[GlossaryPreset]:
+        if not preset_id or preset_id.startswith("builtin_"):
+            raise ValueError("内置预设不可删除")
+        saved = self._read_json()
+        raw_custom = saved.get("glossary_presets")
+        entries: list[dict[str, str]] = (
+            [dict(e) for e in raw_custom if isinstance(e, dict) and e.get("id") != preset_id]
+            if isinstance(raw_custom, list)
+            else []
+        )
+        saved["glossary_presets"] = entries
+        self._write_json(saved)
+        return self.list_glossary_presets()

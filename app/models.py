@@ -441,3 +441,34 @@ class CacheCleanupResponse(BaseModel):
     freed_bytes: int
     cleaned_files: int
     cleaned_tasks: int
+
+
+class PickFolderRequest(BaseModel):
+    """Request to open a native Windows folder selection dialog."""
+
+    title: str = "选择文件夹"
+    initial_dir: str = ""
+
+
+class PickFolderResponse(BaseModel):
+    """Result of the native Windows folder picker."""
+
+    path: Optional[str] = None
+    cancelled: bool = False
+
+
+class GlossaryPreset(BaseModel):
+    """Reusable glossary/context preset for different video genres."""
+
+    id: str
+    name: str
+    content: str
+    builtin: bool = False
+
+
+class GlossaryPresetSaveRequest(BaseModel):
+    """Create or update a custom glossary preset."""
+
+    id: Optional[str] = None
+    name: str
+    content: str
