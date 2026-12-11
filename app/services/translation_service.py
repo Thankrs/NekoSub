@@ -300,8 +300,12 @@ async def _openai_compatible_translate_once(
         ],
         "temperature": 0.2,
     }
+    if provider == "ollama":
+        # Cap output tokens & add mild frequency penalty so local models never hang in JSON repetition loops
+        body["max_tokens"] = max(512, min(2200, len(segments) * 75))
+        body["frequency_penalty"] = 0.15
 
-    read_timeout = 600.0 if provider == "ollama" else 180.0
+    read_timeout = 150.0 if provider == "ollama" else 180.0
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(read_timeout, connect=20.0),
         follow_redirects=True,
@@ -363,15 +367,30 @@ async def translate_subtitles_batch(
             context_pairs=context_pairs,
         )
 
-    async def _op() -> dict[int, str]:
-        return await _openai_compatible_translate_once(
-            provider=prov,
-            api_key=api_key,
-            base_url=base_url,
-            segments=segments,
-            options=options,
-            on_usage=on_usage,
-            context_pairs=context_pairs,
-        )
+    async def _run_batch_segments(batch_segs: list[SubtitleSegment]) -> dict[int, str]:
+        async def _op() -> dict[int, str]:
+            return await _openai_compatible_translate_once(
+                provider=prov,
+                api_key=api_key,
+                base_url=base_url,
+                segments=batch_segs,
+                options=options,
+                on_usage=on_usage,
+                context_pairs=context_pairs,
+            )
 
-    return await gemini_service.run_with_backoff(_op, on_retry=on_retry)
+        max_r = 2 if prov == "ollama" else 5
+        try:
+            return await gemini_service.run_with_backoff(_op, on_retry=on_retry, max_retries=max_r)
+        except GeminiServiceError as exc:
+            # For local Ollama, if a large batch times out or fails JSON parsing, auto-split in half once/recursively
+            if prov == "ollama" and not exc.abort_task and len(batch_segs) > 8:
+                mid = len(batch_segs) // 2
+                left = await _run_batch_segments(batch_segs[:mid])
+                right = await _run_batch_segments(batch_segs[mid:])
+                merged = dict(left)
+                merged.update(right)
+                return merged
+            raise
+
+    return await _run_batch_segments(segments)

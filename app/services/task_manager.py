@@ -66,6 +66,9 @@ class TaskConflictError(RuntimeError):
 class TaskManager:
     """Coordinates FFmpeg preprocessing, Gemini chunk inference, caching, and SSE updates."""
 
+    STALL_TIMEOUT_SECONDS: float = 420.0  # 7 minutes without any progress -> auto-shelve & advance queue
+    STALL_CHECK_INTERVAL_SECONDS: float = 15.0
+
     def __init__(self, settings_manager: SettingsManager) -> None:
         self.settings = settings_manager
         self.tasks_dir = settings_manager.tasks_dir
@@ -76,6 +79,8 @@ class TaskManager:
         self._queue_paused: bool = False
         self._queue_worker_task: Optional[asyncio.Task[None]] = None
         self._cancelled_jobs: set[str] = set()
+        self._stalled_jobs: set[str] = set()
+        self._task_last_activity: dict[str, float] = {}
         self._load_existing_tasks()
 
     def _task_dir(self, task_id: str) -> Path:
@@ -160,6 +165,7 @@ class TaskManager:
 
     def _save_state(self, state: TaskState) -> None:
         state.updated_at = _now_iso()
+        self._task_last_activity[state.task_id] = time.monotonic()
         task_dir = self._task_dir(state.task_id)
         task_dir.mkdir(parents=True, exist_ok=True)
         payload = state.model_dump_json()
@@ -170,6 +176,7 @@ class TaskManager:
         self._broadcast(state, payload=payload)
 
     def _broadcast(self, state: TaskState, payload: Optional[str] = None) -> None:
+        self._task_last_activity[state.task_id] = time.monotonic()
         subs = self._subscribers.get(state.task_id)
         if not subs:
             return
@@ -357,15 +364,39 @@ class TaskManager:
                 if task_id not in self._tasks:
                     continue
                 self._refresh_queue_messages()
+                self._stalled_jobs.discard(task_id)
+                self._task_last_activity[task_id] = time.monotonic()
                 job = asyncio.create_task(self.run_task(task_id, retry_only=retry_only))
                 self._active_jobs[task_id] = job
+
+                async def _stall_watchdog(tid: str = task_id, target_job: asyncio.Task[None] = job) -> None:
+                    while not target_job.done():
+                        await asyncio.sleep(self.STALL_CHECK_INTERVAL_SECONDS)
+                        if target_job.done():
+                            return
+                        last_ts = self._task_last_activity.get(tid, time.monotonic())
+                        if (time.monotonic() - last_ts) >= self.STALL_TIMEOUT_SECONDS:
+                            self._stalled_jobs.add(tid)
+                            target_job.cancel()
+                            return
+
+                watchdog = asyncio.create_task(_stall_watchdog())
                 try:
                     await job
                 except asyncio.CancelledError:
-                    if task_id in self._cancelled_jobs:
+                    if task_id in self._stalled_jobs:
+                        self._stalled_jobs.discard(task_id)
+                    elif task_id in self._cancelled_jobs:
                         self._cancelled_jobs.discard(task_id)
                     else:
                         raise
+                finally:
+                    watchdog.cancel()
+                    try:
+                        await watchdog
+                    except asyncio.CancelledError:
+                        pass
+                    self._task_last_activity.pop(task_id, None)
         finally:
             self._queue_worker_task = None
             if not self._queue_paused and self._pending_queue:
@@ -1349,8 +1380,17 @@ class TaskManager:
         except asyncio.CancelledError:
             if task_id in self._tasks:
                 state.stage = "partial_failed" if (any(c.status == "completed" for c in state.chunks) or state.subtitles) else "failed"
-                state.error = "任务已手动取消"
-                state.status_message = "任务已手动取消"
+                if task_id in self._stalled_jobs:
+                    mins = max(1, int(round(self.STALL_TIMEOUT_SECONDS / 60.0)))
+                    msg = (
+                        f"⏱️ 该任务已连续 {mins} 分钟无进展，已自动搁置并跳过，优先继续处理队列中的下一个任务"
+                        "（已完成的听写与译文已安全保留，稍后可点「仅重试失败切片」续跑）。"
+                    )
+                    state.error = msg
+                    state.status_message = msg
+                else:
+                    state.error = "任务已手动取消"
+                    state.status_message = "任务已手动取消"
                 self._save_state(state)
             raise
         except Exception as exc:

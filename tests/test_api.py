@@ -176,3 +176,85 @@ def test_run_with_backoff_retries_on_429(monkeypatch) -> None:
     assert calls == 3
     assert len(retry_logs) == 2
 
+
+def test_ollama_auto_splits_batch_on_timeout(monkeypatch) -> None:
+    from app.models import SubtitleSegment
+    from app.services import translation_service
+
+    seen_sizes: list[int] = []
+
+    async def fake_once(provider, api_key, base_url, segments, options, on_usage, context_pairs=None):
+        seen_sizes.append(len(segments))
+        if len(segments) > 8:
+            raise gemini_service.GeminiServiceError("本地 Ollama 翻译单批超时", abort_task=False)
+        return {s.index: f"译-{s.index}" for s in segments}
+
+    monkeypatch.setattr(translation_service, "_openai_compatible_translate_once", fake_once)
+    segs = [
+        SubtitleSegment(index=i, start_ms=i * 1000, end_ms=i * 1000 + 800, original=f"line {i}", translation="")
+        for i in range(1, 13)
+    ]
+    opts = TranslationOptions(translation_provider="ollama", model="qwen2.5:14b")
+    out = asyncio.run(
+        translation_service.translate_subtitles_batch(
+            provider="ollama",
+            api_key="",
+            base_url="http://127.0.0.1:11434/v1",
+            segments=segs,
+            options=opts,
+        )
+    )
+    assert seen_sizes == [12, 6, 6]
+    assert len(out) == 12
+    assert out[1] == "译-1" and out[12] == "译-12"
+
+
+def test_queue_stall_watchdog_shelves_and_advances(tmp_path: Path) -> None:
+    from app.config import SettingsManager
+    from app.services.task_manager import TaskManager
+
+    settings = SettingsManager(data_dir=tmp_path)
+    manager = TaskManager(settings)
+    manager.STALL_TIMEOUT_SECONDS = 0.15
+    manager.STALL_CHECK_INTERVAL_SECONDS = 0.03
+
+    opts = TranslationOptions(asr_engine="local_whisper", translation_provider="ollama", model="qwen2.5:14b")
+    t1, _ = manager.create_task("stalled.mp4", ".mp4", opts)
+    t2, _ = manager.create_task("healthy.mp4", ".mp4", opts)
+
+    ran_order: list[str] = []
+
+    async def fake_run_task(task_id: str, retry_only: bool = False) -> None:
+        ran_order.append(task_id)
+        st = manager.get_task(task_id)
+        try:
+            if task_id == t1.task_id:
+                st.stage = "translating"
+                manager._save_state(st)
+                await asyncio.sleep(5.0)  # Simulate hung Ollama call
+            else:
+                st.stage = "completed"
+                st.progress_pct = 100.0
+                manager._save_state(st)
+        except asyncio.CancelledError:
+            if task_id in manager._stalled_jobs:
+                st.stage = "failed"
+                st.error = "已自动搁置"
+                manager._save_state(st)
+            raise
+
+    manager.run_task = fake_run_task  # type: ignore[method-assign]
+
+    async def _exercise() -> None:
+        manager.enqueue_task(t1.task_id)
+        manager.enqueue_task(t2.task_id)
+        assert manager._queue_worker_task is not None
+        await manager._queue_worker_task
+
+    asyncio.run(_exercise())
+    assert ran_order == [t1.task_id, t2.task_id]
+    assert manager.get_task(t1.task_id).stage == "failed"
+    assert "搁置" in (manager.get_task(t1.task_id).error or "")
+    assert manager.get_task(t2.task_id).stage == "completed"
+
+
