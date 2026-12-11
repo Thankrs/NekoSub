@@ -1,0 +1,10 @@
+.venv/
+data/
+exports/
+build/
+dist/
+*.lnk
+.env
+__pycache__/
+*.py[cod]
+.pytest_cache/

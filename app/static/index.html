@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>🌸 喵音字幕工坊 · Gemini 音视频字幕提取与 AI 翻译</title>
+  <link rel="icon" type="image/x-icon" href="/static/img/mascot.ico" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=7" />
+</head>
+<body>
+  <!-- Subtle Floating Kawaii Background Decorations -->
+  <div class="kawaii-bg-decor" aria-hidden="true">
+    <span class="decor-float d1">🌸</span>
+    <span class="decor-float d2">✦</span>
+    <span class="decor-float d3">♪</span>
+    <span class="decor-float d4">✧</span>
+    <span class="decor-float d5">🌸</span>
+    <span class="decor-float d6">♫</span>
+  </div>
+
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <img id="brandMiniAvatar" src="/static/img/mascot.png?v=2" alt="" class="brand-logo-img" />
+        </div>
+        <div>
+          <h1>🌸 喵音字幕工坊 <span class="brand-title-sub">Gemini 原生音视频字幕提取与 AI 翻译</span></h1>
+          <p class="brand-sub">✨ 本地显卡 Whisper Large-v3 极速听写 · 多平台 AI 翻译（Gemini / DeepSeek / 千问 / Ollama）♪</p>
+        </div>
+      </div>
+      <div class="topbar-status">
+        <button type="button" id="openInBrowserBtn" class="btn btn-sm btn-ghost" title="在系统默认浏览器中打开">🌐 浏览器打开</button>
+        <button type="button" id="cleanupCacheBtn" class="btn btn-sm btn-ghost" title="清理已完成任务的临时音视频文件（保留所有字幕记录）">🧹 清理缓存</button>
+        <button type="button" id="themeToggleBtn" class="btn btn-sm btn-secondary" title="切换二次元主题">🌸 樱花甜心</button>
+        <button type="button" id="openBatchExportTopBtn" class="btn btn-sm btn-primary">批量导出字幕</button>
+        <span id="ffmpegBadge" class="status-pill status-pending">检测 FFmpeg 中...</span>
+        <span id="gpuWhisperBadge" class="status-pill status-pending">检测显卡引擎...</span>
+        <span id="apiKeyBadge" class="status-pill status-pending">检测 API Key...</span>
+      </div>
+    </header>
+
+    <!-- Missing FFmpeg Alert Banner -->
+    <section id="ffmpegBanner" class="alert-banner hidden" role="alert">
+      <div class="alert-content">
+        <div class="alert-title">未检测到 FFmpeg：请先安装 FFmpeg 后再处理音视频文件</div>
+        <p class="alert-desc">
+          本工具使用 FFmpeg 进行抽音轨、压缩与智能静音切片。请在 Windows PowerShell / 终端执行以下命令一键安装：
+        </p>
+        <div class="cmd-row">
+          <code id="wingetCmd">winget install Gyan.FFmpeg</code>
+          <button type="button" id="copyWingetBtn" class="btn btn-sm btn-secondary">复制命令</button>
+          <button type="button" id="recheckFfmpegBtn" class="btn btn-sm btn-primary">重新检测 FFmpeg</button>
+        </div>
+        <p class="alert-hint">备选方式：<code>scoop install ffmpeg</code> 或 <code>choco install ffmpeg</code>，安装后若仍未识别可重启本程序。</p>
+      </div>
+    </section>
+
+    <!-- Main Two-Column Workspace -->
+    <main class="workspace">
+      <!-- Left Column: Mascot, Upload, Settings, Task History -->
+      <aside class="sidebar">
+        <!-- Kawaii Mascot Companion Card -->
+        <section id="mascotCard" class="card mascot-card">
+          <div class="mascot-avatar-wrap">
+            <img
+              id="mascotAvatar"
+              src="/static/img/mascot.png?v=2"
+              alt="字幕喵助手"
+              class="mascot-avatar"
+              title="戳一戳字幕喵 ♪"
+            />
+            <input
+              type="file"
+              id="customMascotInput"
+              class="sr-only"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+            />
+          </div>
+          <div class="mascot-dialog">
+            <div class="mascot-name-row">
+              <span class="mascot-name">🐾 字幕喵</span>
+              <div class="mascot-actions">
+                <button type="button" id="changeMascotBtn" class="btn-link" title="上传自己喜欢的二次元立绘或动图 GIF">换立绘</button>
+                <button type="button" id="resetMascotBtn" class="btn-link hidden" title="恢复默认看板娘">默认</button>
+              </div>
+            </div>
+            <div id="mascotSpeech" class="mascot-speech">
+              喵呜~ 把音视频拖进来，本喵帮你自动切片、听写和翻译哟 (｡•̀ᴗ-)✧
+            </div>
+          </div>
+        </section>
+
+        <!-- Upload & Batch Import Card -->
+        <section class="card">
+          <div class="card-header">
+            <h2>🎀 1. 添加音视频（支持批量）</h2>
+            <span class="badge-muted">多文件 / 本地目录</span>
+          </div>
+
+          <div class="mode-tabs" role="tablist">
+            <button type="button" class="mode-tab active" data-mode="upload">拖拽 / 多选上传</button>
+            <button type="button" class="mode-tab" data-mode="local">本地文件夹导入</button>
+          </div>
+
+          <!-- Tab A: Multi-file Upload -->
+          <div id="uploadModePane">
+            <div id="dropZone" class="drop-zone" tabindex="0">
+              <input
+                type="file"
+                id="fileInput"
+                class="sr-only"
+                multiple
+                accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.mp4,.mkv,.mov,.webm,.avi"
+              />
+              <div class="drop-icon" aria-hidden="true">🎀🎵</div>
+              <div class="drop-title">把一个或多个视频/音频丢进来，或 <span class="link-text">点这里多选</span></div>
+              <div class="field-hint">支持 MP3 / WAV / M4A / FLAC / MP4 / MKV / MOV，自动按队列顺序逐个处理</div>
+            </div>
+
+            <div id="pendingFilesWrap" class="pending-files-wrap hidden">
+              <div class="pending-header">
+                <span id="pendingFilesSummary">已选 0 个文件</span>
+                <button type="button" id="clearPendingFilesBtn" class="btn-link">清空</button>
+              </div>
+              <div id="pendingFilesList" class="pending-files-list"></div>
+            </div>
+
+            <div id="uploadProgressWrap" class="upload-progress hidden">
+              <div class="progress-bar-bg">
+                <div id="uploadProgressBar" class="progress-bar-fill" style="width: 0%"></div>
+              </div>
+              <span id="uploadProgressText" class="progress-text">上传中 0%</span>
+            </div>
+            <button type="button" id="startTaskBtn" class="btn btn-primary btn-block" disabled>
+              开始批量提取并翻译
+            </button>
+          </div>
+
+          <!-- Tab B: Local Folder Zero-Copy Import -->
+          <div id="localModePane" class="hidden">
+            <div class="form-group">
+              <label for="localPathInput">本地文件夹或音视频路径（免复制大文件）</label>
+              <div class="input-with-btn">
+                <input
+                  type="text"
+                  id="localPathInput"
+                  placeholder="例：D:\Videos\课程合集（可直接粘贴资源管理器路径）"
+                  autocomplete="off"
+                />
+                <button type="button" id="scanLocalBtn" class="btn btn-sm btn-secondary">扫描</button>
+              </div>
+              <label class="checkbox-label mt-6">
+                <input type="checkbox" id="scanRecursiveCheck" />
+                <span>包含子文件夹</span>
+              </label>
+            </div>
+
+            <div id="scannedFilesWrap" class="pending-files-wrap hidden">
+              <div class="pending-header">
+                <span id="scannedFilesSummary">共 0 个文件</span>
+                <div class="inline-actions">
+                  <button type="button" id="selectAllScannedBtn" class="btn-link">全选</button>
+                  <button type="button" id="unselectAllScannedBtn" class="btn-link">全不选</button>
+                </div>
+              </div>
+              <div id="scannedFilesList" class="pending-files-list"></div>
+            </div>
+
+            <div class="sidecar-row">
+              <label class="checkbox-label">
+                <input type="checkbox" id="autoSidecarCheck" checked />
+                <span>完成后在原视频同目录自动生成字幕</span>
+              </label>
+              <select id="sidecarFormatSelect" class="select-compact" title="自动导出格式">
+                <option value="srt" selected>.srt</option>
+                <option value="vtt">.vtt</option>
+                <option value="txt">.txt</option>
+              </select>
+            </div>
+
+            <button type="button" id="importLocalBtn" class="btn btn-primary btn-block" disabled>
+              加入批量队列
+            </button>
+          </div>
+        </section>
+
+        <!-- ASR Engine & Multi-API Translation Config Card -->
+        <section class="card">
+          <div class="card-header">
+            <h2>🔮 2. 听写引擎与翻译 API</h2>
+            <button type="button" id="saveConfigBtn" class="btn btn-sm btn-secondary">保存配置</button>
+          </div>
+
+          <div class="form-group">
+            <label for="asrEngineSelect">🎧 语音听写引擎（提取时间轴与原文）</label>
+            <select id="asrEngineSelect">
+              <option value="local_whisper">🎮 本地显卡 Whisper Large-v3（免费无限次 · Vulkan 加速）</option>
+              <option value="gemini_audio">☁️ Gemini 云端多模态直传（免本地模型 · 音频直出双语）</option>
+            </select>
+          </div>
+
+          <div id="localWhisperPane" class="whisper-subpanel">
+            <div class="form-group">
+              <div class="label-row">
+                <label for="whisperModelSelect">Whisper Large-v3 模型版本</label>
+                <span id="whisperGpuHint" class="mini-gpu-tag">检测显卡中...</span>
+              </div>
+              <select id="whisperModelSelect">
+                <option value="large-v3-q5_0">Whisper Large-v3 (Q5 量化高速 · 推荐 1.0GB)</option>
+                <option value="large-v3">Whisper Large-v3 (FP16 满血原版 · 2.95GB)</option>
+                <option value="large-v3-turbo">Whisper Large-v3-Turbo (FP16 4倍极速 · 1.55GB)</option>
+                <option value="large-v3-turbo-q5_0">Whisper Large-v3-Turbo (Q5 轻量极速 · 547MB)</option>
+              </select>
+              <div id="whisperModelStatusRow" class="whisper-status-row">
+                <span id="whisperModelStatusText" class="whisper-status-text">正在检测本地模型文件...</span>
+                <button type="button" id="downloadWhisperModelBtn" class="btn btn-sm btn-primary hidden">一键下载</button>
+              </div>
+              <div id="whisperDlBarWrap" class="progress-bar-bg mt-6 hidden">
+                <div id="whisperDlBarFill" class="progress-bar-fill" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="whisperLangSelect">原音频发音语种</label>
+                <select id="whisperLangSelect">
+                  <option value="auto">自动识别 (auto)</option>
+                  <option value="en">英语 (en)</option>
+                  <option value="zh">中文 (zh)</option>
+                  <option value="ja">日语 (ja)</option>
+                  <option value="ko">韩语 (ko)</option>
+                  <option value="ru">俄语 (ru)</option>
+                  <option value="de">德语 (de)</option>
+                  <option value="fr">法语 (fr)</option>
+                  <option value="es">西班牙语 (es)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="whisperDeviceSelect">本地推理硬件</label>
+                <select id="whisperDeviceSelect">
+                  <option value="gpu">显卡加速 (Vulkan GPU)</option>
+                  <option value="cpu">CPU 模式</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-group" id="translationProviderGroup">
+            <label for="translationProviderSelect">🌐 字幕翻译 API 平台（各平台密钥独立保存）</label>
+            <select id="translationProviderSelect">
+              <option value="gemini">Google Gemini (原生接口 · 高免费额度)</option>
+              <option value="deepseek">DeepSeek 深度求索 (官方 API)</option>
+              <option value="siliconflow">硅基流动 SiliconFlow (国内直连 · 多模型)</option>
+              <option value="dashscope">阿里通义千问 (百炼 DashScope)</option>
+              <option value="openai">OpenAI / ChatGPT</option>
+              <option value="groq">Groq 极速云</option>
+              <option value="ollama">Ollama 本地大模型 (免 Key · 100% 离线)</option>
+              <option value="openai_compatible">自定义 OpenAI 兼容 API / 中转站 (豆包/Kimi/智谱/NewAPI)</option>
+            </select>
+          </div>
+
+          <div class="form-group hidden" id="baseUrlGroup">
+            <label for="translationBaseUrlInput">接口地址 (Base URL)</label>
+            <input
+              type="text"
+              id="translationBaseUrlInput"
+              placeholder="例：https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="form-group" id="apiKeyGroup">
+            <label for="apiKeyInput" id="apiKeyLabel">API Key</label>
+            <div class="input-with-btn">
+              <input
+                type="password"
+                id="apiKeyInput"
+                placeholder="输入对应平台的 API Key（保存至本地配置）"
+                autocomplete="off"
+              />
+              <button type="button" id="toggleKeyBtn" class="btn btn-sm btn-ghost">显示</button>
+            </div>
+            <small id="apiKeyHint" class="field-hint">密钥仅保存在本地，不同平台的密钥独立记忆。</small>
+          </div>
+
+          <div class="form-group">
+            <div class="label-row">
+              <label for="modelSelect" id="modelSelectLabel">翻译模型</label>
+              <button type="button" id="refreshModelsBtn" class="btn-link">从 API 刷新列表</button>
+            </div>
+            <select id="modelSelect"></select>
+            <input
+              type="text"
+              id="modelCustomInput"
+              class="mt-6"
+              placeholder="支持直接输入任意模型 ID，例如 deepseek-chat / gemini-3.5-flash-lite"
+            />
+          </div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="targetLangSelect">目标语言</label>
+              <select id="targetLangSelect">
+                <option value="简体中文">简体中文</option>
+                <option value="不翻译（仅提取原文）">不翻译（仅提取原文 · 超省 Token）</option>
+                <option value="繁體中文">繁體中文</option>
+                <option value="English">English</option>
+                <option value="日本語">日本語</option>
+                <option value="한국어">한국어</option>
+                <option value="Español">Español</option>
+                <option value="Français">Français</option>
+                <option value="Deutsch">Deutsch</option>
+                <option value="__custom__">自定义语言...</option>
+              </select>
+              <input
+                type="text"
+                id="targetLangCustom"
+                class="mt-6 hidden"
+                placeholder="输入目标语言"
+              />
+            </div>
+
+            <div class="form-group">
+              <label for="styleSelect">翻译风格</label>
+              <select id="styleSelect">
+                <option value="口语自然">口语自然</option>
+                <option value="专业严谨">专业严谨</option>
+                <option value="学术课程">学术课程</option>
+                <option value="影视凝练">影视凝练</option>
+                <option value="直译对照">直译对照</option>
+                <option value="__custom__">自定义风格...</option>
+              </select>
+              <input
+                type="text"
+                id="styleCustom"
+                class="mt-6 hidden"
+                placeholder="输入翻译风格"
+              />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="concurrencySelect">切片并发数（限频保护）</label>
+            <select id="concurrencySelect">
+              <option value="1">1 并发（推荐，稳定防 429 限频）</option>
+              <option value="2">2 并发（均衡加速）</option>
+              <option value="3">3 并发（高速，需较高配额）</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="checkbox-label eco-toggle-box" for="smartSilenceTrimCheck">
+              <input type="checkbox" id="smartSilenceTrimCheck" checked />
+              <span>⚡ 智能省流模式（自动裁剪长静音并精准还原时间轴，大幅省 Token 与调用次数）</span>
+            </label>
+          </div>
+
+          <div class="form-group">
+            <label for="glossaryInput">自定义术语表 / 背景说明（可选）</label>
+            <textarea
+              id="glossaryInput"
+              rows="3"
+              placeholder="例：本视频为机器学习课程；Transformer 不翻译；Attention -> 注意力机制；RAG -> 检索增强生成"
+            ></textarea>
+          </div>
+        </section>
+
+        <!-- Batch Queue & Task History Card -->
+        <section class="card">
+          <div class="card-header">
+            <h2>📋 批量队列与任务列表</h2>
+            <button type="button" id="refreshTasksBtn" class="btn-link">刷新</button>
+          </div>
+          <div id="batchQueueBar" class="batch-queue-bar">
+            <span id="queueSummaryText" class="queue-summary-text">队列空闲</span>
+            <div class="queue-actions-row">
+              <button type="button" id="pauseResumeQueueBtn" class="btn btn-sm btn-secondary hidden">暂停队列</button>
+              <button type="button" id="retryAllFailedBtn" class="btn btn-sm btn-warning hidden">重试全部失败</button>
+            </div>
+          </div>
+          <div class="batch-export-bar">
+            <select id="batchZipFormatSelect" class="select-compact" title="快速打包格式">
+              <option value="srt" selected>.SRT</option>
+              <option value="vtt">.VTT</option>
+              <option value="txt">.TXT</option>
+            </select>
+            <button type="button" id="exportBatchZipBtn" class="btn btn-sm btn-secondary" title="一键打包下载所选或全部字幕">
+              快速 .ZIP
+            </button>
+            <button type="button" id="openBatchExportSidebarBtn" class="btn btn-sm btn-primary flex-1">
+              批量导出...
+            </button>
+          </div>
+          <div id="historySelectBar" class="history-select-bar hidden">
+            <span id="historySelectedCount">已选 0 个</span>
+            <div class="inline-actions">
+              <button type="button" id="historySelectAllBtn" class="btn-link">全选</button>
+              <button type="button" id="historyClearSelectBtn" class="btn-link">清空</button>
+            </div>
+          </div>
+          <div id="taskHistoryList" class="history-list">
+            <div class="empty-muted">暂无历史任务</div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Right Column: Live Pipeline, Audio Player, Subtitle Editor & Export -->
+      <section class="main-panel">
+        <!-- Empty Welcome State -->
+        <div id="welcomeCard" class="card welcome-card">
+          <div class="welcome-inner">
+            <div class="welcome-badge">🌸 欢迎来到喵音字幕工坊 · 原生多模态工作台 ✨</div>
+            <h2>拖入音视频，一键完成防漂移听写与双语翻译 ♪</h2>
+            <ul class="feature-list">
+              <li><strong>🎮 显卡本地听写：</strong>内置 Vulkan 加速 `Whisper Large-v3`，直接调动你的 AMD / NVIDIA 显卡极速听写与打时间轴，0 流量且不限次数。</li>
+              <li><strong>🌐 多平台自由翻译：</strong>支持切换 **Gemini、DeepSeek、硅基流动、通义千问、OpenAI、Groq、本地 Ollama** 或任意 OpenAI 兼容接口翻译字幕。</li>
+              <li><strong>⚡ 智能裁剪静音：</strong>自动剔除 ≥2 秒长静音再精准映射回原视频时间轴，既防 Whisper 静音幻觉，又省下大把翻译 Token。</li>
+              <li><strong>💡 白话报错与断点续传：</strong>所有报错自动转译为中文建议，已提取的原文时间轴随时可换不同 API 一键秒重译。</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- Active Task Panel -->
+        <div id="taskPanel" class="hidden">
+          <!-- Pipeline & Progress Card -->
+          <section class="card progress-card">
+            <div class="task-title-row">
+              <div>
+                <h2 id="taskFilename" class="task-filename">-</h2>
+                <div id="taskMetaLine" class="task-meta-line">-</div>
+              </div>
+              <div class="task-actions">
+                <button type="button" id="cancelTaskBtn" class="btn btn-sm btn-ghost hidden">
+                  取消任务
+                </button>
+                <button type="button" id="retryFailedBtn" class="btn btn-sm btn-warning hidden">
+                  仅重试失败切片
+                </button>
+                <button type="button" id="retranscribeBtn" class="btn btn-sm btn-ghost hidden" title="清空旧听写缓存，使用左侧当前选择的听写模型重新识别">
+                  重新听写
+                </button>
+                <button type="button" id="retranslateBtn" class="btn btn-sm btn-secondary hidden">
+                  仅重新翻译（免传音频）
+                </button>
+              </div>
+            </div>
+
+            <!-- 4-Step Stepper -->
+            <div class="stepper" id="stageStepper">
+              <div class="step" data-step="extracting_audio">
+                <span class="step-dot">1</span>
+                <span>音频提取</span>
+              </div>
+              <div class="step-line"></div>
+              <div class="step" data-step="detecting_silence">
+                <span class="step-dot">2</span>
+                <span>静音切片</span>
+              </div>
+              <div class="step-line"></div>
+              <div class="step" data-step="transcribing">
+                <span class="step-dot">3</span>
+                <span id="stepChunkLabel">分段处理</span>
+              </div>
+              <div class="step-line"></div>
+              <div class="step" data-step="completed">
+                <span class="step-dot">4</span>
+                <span>合并完成</span>
+              </div>
+            </div>
+
+            <div class="progress-bar-bg mt-12">
+              <div id="taskProgressBar" class="progress-bar-fill" style="width: 0%"></div>
+            </div>
+            <div class="status-line">
+              <span id="taskStatusMsg">等待中...</span>
+              <span id="taskProgressPct" class="pct-label">0%</span>
+            </div>
+
+            <div id="taskErrorBox" class="error-box hidden"></div>
+
+            <!-- Chunk Status Pills -->
+            <div id="chunksContainer" class="chunks-grid hidden"></div>
+          </section>
+
+          <!-- Sticky Player + Export Toolbar -->
+          <section id="playerExportCard" class="card sticky-toolbar hidden">
+            <div id="videoPreviewWrap" class="video-preview-wrap hidden">
+              <video id="videoPlayer" controls preload="metadata"></video>
+              <div id="videoSubtitleOverlay" class="video-sub-overlay hidden">
+                <div id="videoOverlayTrans" class="video-sub-trans"></div>
+                <div id="videoOverlayOrig" class="video-sub-orig"></div>
+              </div>
+            </div>
+
+            <div class="player-row">
+              <audio id="audioPlayer" controls preload="metadata"></audio>
+              <div class="player-controls-extra">
+                <button type="button" id="toggleVideoPreviewBtn" class="btn btn-sm btn-secondary hidden">
+                  🎬 视频预览
+                </button>
+                <label class="inline-label">
+                  倍速
+                  <select id="playbackRateSelect" class="select-compact">
+                    <option value="0.75">0.75x</option>
+                    <option value="1" selected>1.0x</option>
+                    <option value="1.25">1.25x</option>
+                    <option value="1.5">1.5x</option>
+                    <option value="2">2.0x</option>
+                  </select>
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="followPlayCheck" checked />
+                  <span>高亮跟随</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="toolbar-divider"></div>
+
+            <div class="export-row">
+              <div class="search-box">
+                <input type="search" id="subtitleSearchInput" placeholder="搜索原文或译文..." />
+                <button type="button" id="toggleFindReplaceBtn" class="btn btn-sm btn-ghost" title="查找并批量替换字幕词汇">批量替换</button>
+                <span id="subtitleCountBadge" class="badge-muted">0 条</span>
+                <span id="saveIndicator" class="save-indicator"></span>
+              </div>
+
+              <div class="export-controls">
+                <select id="exportModeSelect" class="select-compact" title="导出内容模式">
+                  <option value="bilingual_trans_first">双语（译文在上 / 原文在下）</option>
+                  <option value="bilingual_orig_first">双语（原文在上 / 译文在下）</option>
+                  <option value="translation_only">仅译文</option>
+                  <option value="original_only">仅原文</option>
+                </select>
+                <button type="button" class="btn btn-sm btn-primary export-btn" data-format="srt">导出 .SRT</button>
+                <button type="button" class="btn btn-sm btn-secondary export-btn" data-format="vtt">导出 .VTT</button>
+                <button type="button" class="btn btn-sm btn-secondary export-btn" data-format="txt">导出 .TXT</button>
+                <button type="button" id="exportSoftVideoBtn" class="btn btn-sm btn-secondary hidden" title="1秒无损封装内挂双语软字幕到 MKV 视频">🎬 封装软字幕</button>
+                <button type="button" id="exportHardVideoBtn" class="btn btn-sm btn-secondary hidden" title="将双语字幕永久烧录到 MP4 视频画面中">🔥 压制硬字幕</button>
+                <button type="button" id="openBatchExportToolbarBtn" class="btn btn-sm btn-secondary">批量导出...</button>
+              </div>
+            </div>
+
+            <div id="findReplaceBar" class="find-replace-bar hidden">
+              <input type="text" id="findInput" placeholder="查找内容..." autocomplete="off" />
+              <span class="fr-arrow">→</span>
+              <input type="text" id="replaceInput" placeholder="替换为（留空则删除）..." autocomplete="off" />
+              <select id="replaceFieldSelect" class="select-compact">
+                <option value="translation" selected>仅译文</option>
+                <option value="original">仅原文</option>
+                <option value="both">原文+译文</option>
+              </select>
+              <button type="button" id="execFindReplaceBtn" class="btn btn-sm btn-primary">全部替换</button>
+            </div>
+
+            <div id="videoExportResultBar" class="video-export-result hidden">
+              <span id="videoExportResultText"></span>
+              <button type="button" id="openVideoExportDirBtn" class="btn btn-sm btn-secondary">打开所在文件夹</button>
+            </div>
+          </section>
+
+          <!-- Subtitle Timeline Editor -->
+          <section id="editorCard" class="card editor-card hidden">
+            <div id="subtitleList" class="subtitle-list"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Batch Export Modal -->
+  <div id="batchExportModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="batchModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="batchModalTitle">批量导出字幕</h3>
+        <button type="button" id="closeBatchModalBtn" class="history-del" title="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-section">
+          <div class="pending-header">
+            <span id="modalTaskSelectionCount">已选 0 / 0 个任务</span>
+            <div class="inline-actions">
+              <button type="button" id="modalSelectAllBtn" class="btn-link">全选</button>
+              <button type="button" id="modalInvertSelectBtn" class="btn-link">反选</button>
+              <button type="button" id="modalSelectNoneBtn" class="btn-link">全不选</button>
+            </div>
+          </div>
+          <div id="modalExportTaskList" class="modal-task-list"></div>
+        </div>
+
+        <div class="modal-section">
+          <label class="modal-label">导出格式（可多选）</label>
+          <div class="format-checks-row">
+            <label class="checkbox-label">
+              <input type="checkbox" class="modal-fmt-check" value="srt" checked />
+              <span>.SRT（最通用）</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" class="modal-fmt-check" value="vtt" />
+              <span>.VTT（网页/播放器）</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" class="modal-fmt-check" value="txt" />
+              <span>.TXT（纯文本文稿）</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="modal-section">
+          <label class="modal-label" for="modalExportModeSelect">字幕语言模式</label>
+          <select id="modalExportModeSelect">
+            <option value="bilingual_trans_first">双语（译文在上 / 原文在下）</option>
+            <option value="bilingual_orig_first">双语（原文在上 / 译文在下）</option>
+            <option value="translation_only">仅译文</option>
+            <option value="original_only">仅原文</option>
+          </select>
+        </div>
+
+        <div class="modal-section">
+          <label class="modal-label">导出方式</label>
+          <div class="modal-export-methods">
+            <button type="button" id="modalDownloadZipBtn" class="btn btn-primary btn-block">
+              打包下载为 .ZIP 压缩包
+            </button>
+            <div class="folder-export-box">
+              <div class="field-hint" style="margin-bottom: 6px;">或免解压直接批量写入本地文件夹：</div>
+              <div class="input-with-btn">
+                <input
+                  type="text"
+                  id="modalExportDirInput"
+                  placeholder="例：D:\AG\exports"
+                  autocomplete="off"
+                />
+                <button type="button" id="modalExportFolderBtn" class="btn btn-secondary">
+                  导出到文件夹
+                </button>
+              </div>
+              <div id="modalExportResultBar" class="export-result-bar hidden">
+                <span id="modalExportResultText"></span>
+                <button type="button" id="modalOpenFolderBtn" class="btn btn-sm btn-secondary">
+                  打开文件夹
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="/static/js/app.js?v=7"></script>
+</body>
+</html>
