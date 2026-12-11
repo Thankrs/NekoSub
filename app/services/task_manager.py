@@ -230,6 +230,9 @@ class TaskManager:
         original_filename: str,
         source_ext: str,
         options: TranslationOptions,
+        auto_export_sidecar: bool = False,
+        sidecar_format: ExportFormat = "srt",
+        sidecar_mode: ExportMode = "bilingual_trans_first",
     ) -> tuple[TaskState, Path]:
         task_id = uuid.uuid4().hex[:12]
         task_dir = self._task_dir(task_id)
@@ -250,6 +253,9 @@ class TaskManager:
             progress_pct=0.0,
             status_message="任务已创建，准备开始处理",
             options=options,
+            auto_export_sidecar=auto_export_sidecar,
+            sidecar_format=sidecar_format,
+            sidecar_mode=sidecar_mode,
         )
         self._tasks[task_id] = state
         self._save_state(state)
@@ -435,6 +441,8 @@ class TaskManager:
                 state.options.whisper_language = req.whisper_language.strip()
             if req.whisper_device in ("gpu", "cpu"):
                 state.options.whisper_device = req.whisper_device
+            if req.gpu_load_mode in ("performance", "balanced", "quiet"):
+                state.options.gpu_load_mode = req.gpu_load_mode
             if req.translation_provider and req.translation_provider in TRANSLATION_PROVIDER_SPECS:
                 state.options.translation_provider = req.translation_provider
             if req.translation_base_url is not None:
@@ -574,6 +582,8 @@ class TaskManager:
                 state.options.whisper_language = req.whisper_language.strip()
             if req.whisper_device in ("gpu", "cpu"):
                 state.options.whisper_device = req.whisper_device
+            if req.gpu_load_mode in ("performance", "balanced", "quiet"):
+                state.options.gpu_load_mode = req.gpu_load_mode
             if req.translation_provider and req.translation_provider in TRANSLATION_PROVIDER_SPECS:
                 state.options.translation_provider = req.translation_provider
             if req.translation_base_url is not None:
@@ -645,6 +655,22 @@ class TaskManager:
             total_tasks_bytes=total_bytes,
         )
 
+    def cleanup_task_media_cache(self, task_id: str) -> int:
+        """Delete temporary media files inside a single task directory while preserving state.json."""
+        t_dir = self._task_dir(task_id)
+        if not t_dir.is_dir():
+            return 0
+        freed = 0
+        for cand in [self._audio_path(task_id), *t_dir.glob("source.*"), *self._chunks_dir(task_id).glob("*.mp3")]:
+            if cand.is_file():
+                try:
+                    sz = cand.stat().st_size
+                    cand.unlink()
+                    freed += sz
+                except OSError:
+                    pass
+        return freed
+
     def cleanup_completed_media_cache(self) -> CacheCleanupResponse:
         freed_bytes = 0
         cleaned_files = 0
@@ -715,11 +741,19 @@ class TaskManager:
         raise FileNotFoundError("未找到原始媒体文件")
 
     def _maybe_write_sidecar(self, state: TaskState) -> None:
-        if not state.auto_export_sidecar or not state.external_source_path or not state.subtitles:
+        if not state.auto_export_sidecar or not state.subtitles:
             return
         try:
-            src = Path(state.external_source_path)
-            out_path = src.with_suffix(f".{state.sidecar_format}")
+            if state.external_source_path:
+                src = Path(state.external_source_path)
+                out_path = src.with_suffix(f".{state.sidecar_format}")
+            else:
+                # Fallback for uploaded files without external path: write to configured export dir
+                out_dir_str = self.settings.get_last_export_dir()
+                out_dir = Path(out_dir_str) if out_dir_str else (self.settings.data_dir.parent / "exports")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                stem = Path(state.original_filename).stem or state.task_id
+                out_path = out_dir / f"{stem}.{state.sidecar_format}"
             content = export_subtitles(
                 state.subtitles,
                 fmt=state.sidecar_format,
@@ -768,6 +802,14 @@ class TaskManager:
         self._save_state(state)
 
         batch_size = 80
+        cooldown_s = 0.0
+        if prov == "ollama":
+            if state.options.gpu_load_mode == "balanced":
+                batch_size = 45
+                cooldown_s = 4.0
+            elif state.options.gpu_load_mode == "quiet":
+                batch_size = 25
+                cooldown_s = 10.0
         batches = [
             segments_to_translate[i : i + batch_size]
             for i in range(0, len(segments_to_translate), batch_size)
@@ -871,6 +913,11 @@ class TaskManager:
                         for s in b[-3:]
                         if s.index in by_index and by_index[s.index].translation.strip()
                     ]
+                    if cooldown_s > 0 and i < len(batches) - 1 and not abort_error:
+                        mode_label = "🌿 均衡护卡" if state.options.gpu_load_mode == "balanced" else "🧊 静音低温"
+                        state.status_message = f"{mode_label}：显卡降温休息 {int(cooldown_s)} 秒..."
+                        self._save_state(state)
+                        await asyncio.sleep(cooldown_s)
             else:
                 await asyncio.gather(*[_run_batch(i, b) for i, b in enumerate(batches)])
         finally:
@@ -1060,7 +1107,13 @@ class TaskManager:
             if pending_indices:
                 if use_local_whisper:
                     dev_tag = "显卡 Vulkan" if state.options.whisper_device == "gpu" else "CPU"
-                    for chunk_idx in pending_indices:
+                    whisper_cooldown_s = 0.0
+                    if state.options.whisper_device == "gpu":
+                        if state.options.gpu_load_mode == "balanced":
+                            whisper_cooldown_s = 4.0
+                        elif state.options.gpu_load_mode == "quiet":
+                            whisper_cooldown_s = 10.0
+                    for pos_i, chunk_idx in enumerate(pending_indices):
                         chunk = state.chunks[chunk_idx]
                         chunk_file = chunks_dir / chunk.filename
                         chunk.status = "processing"
@@ -1101,6 +1154,11 @@ class TaskManager:
                             f"[{dev_tag}] 第 {chunk_idx + 1}/{total_chunks} 段听写完成（{done_after}/{total_chunks}）"
                         )
                         self._save_state(state)
+                        if whisper_cooldown_s > 0 and pos_i < len(pending_indices) - 1:
+                            mode_label = "🌿 均衡护卡" if state.options.gpu_load_mode == "balanced" else "🧊 静音低温"
+                            state.status_message = f"{mode_label}：显卡降温休息 {int(whisper_cooldown_s)} 秒..."
+                            self._save_state(state)
+                            await asyncio.sleep(whisper_cooldown_s)
                 else:
                     sem = asyncio.Semaphore(max(1, min(3, state.options.concurrency)))
                     abort_error: Optional[str] = None
@@ -1237,9 +1295,15 @@ class TaskManager:
             state.progress_pct = 100.0
             state.error = None
             self._maybe_write_sidecar(state)
+            cleanup_note = ""
+            if state.options.auto_cleanup_cache:
+                freed_bytes = self.cleanup_task_media_cache(task_id)
+                if freed_bytes > 0:
+                    freed_mb = freed_bytes / (1024 * 1024)
+                    cleanup_note = f" · 已自动清理缓存 {freed_mb:.1f} MB"
             sidecar_note = f"（已写入 {Path(state.sidecar_exported_path).name}）" if state.sidecar_exported_path else ""
             sub_kind = "原文字幕" if not need_translation else "双语字幕"
-            state.status_message = f"全部完成，共生成 {len(state.subtitles)} 条{sub_kind}{sidecar_note}"
+            state.status_message = f"全部完成，共生成 {len(state.subtitles)} 条{sub_kind}{sidecar_note}{cleanup_note}"
             self._save_state(state)
         except asyncio.CancelledError:
             if task_id in self._tasks:

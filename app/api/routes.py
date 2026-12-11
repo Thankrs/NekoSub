@@ -35,10 +35,12 @@ from app.models import (
     FindReplaceResponse,
     GlossaryPreset,
     GlossaryPresetSaveRequest,
+    GpuLoadMode,
     LocalBatchImportRequest,
     LocalFolderScanRequest,
     LocalFolderScanResponse,
     OpenFolderRequest,
+    PickFilesResponse,
     PickFolderRequest,
     PickFolderResponse,
     RetranslateRequest,
@@ -60,6 +62,7 @@ from app.models import (
 from app.services import ffmpeg_service, gemini_service, translation_service, whisper_service
 from app.services.error_translator import humanize_error_text
 from app.services.exporter import export_subtitles
+from app.services.proc_utils import hidden_subprocess_kwargs
 from app.services.task_manager import TaskConflictError, TaskManager, TaskNotFoundError
 
 ALLOWED_EXTENSIONS = {
@@ -139,7 +142,6 @@ def _pick_folder_native_sync(title: str, initial_dir: str) -> Optional[str]:
             "{ [Console]::Write($dlg.SelectedPath) }; "
             "$owner.Dispose()"
         )
-        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
             capture_output=True,
@@ -148,12 +150,63 @@ def _pick_folder_native_sync(title: str, initial_dir: str) -> Optional[str]:
             errors="replace",
             timeout=300,
             check=False,
-            creationflags=creation_flags,
+            **hidden_subprocess_kwargs(),
         )
         chosen = (proc.stdout or "").strip()
         return chosen or None
 
     return None
+
+
+def _pick_files_native_sync(title: str) -> list[str]:
+    # 1. Prefer PyWebView native Windows Explorer multi-file dialog when running as desktop EXE
+    try:
+        webview_mod = sys.modules.get("webview")
+        if webview_mod is not None and getattr(webview_mod, "windows", None):
+            win = webview_mod.windows[0]
+            dialog_type = getattr(getattr(webview_mod, "FileDialog", None), "OPEN", 10)
+            file_types = (
+                "音视频文件 (*.mp4;*.mkv;*.mov;*.webm;*.avi;*.mp3;*.wav;*.m4a;*.flac;*.ogg;*.aac)",
+                "所有文件 (*.*)",
+            )
+            res = win.create_file_dialog(dialog_type, allow_multiple=True, file_types=file_types)
+            if isinstance(res, (list, tuple)):
+                return [str(p) for p in res if p]
+            if isinstance(res, str) and res.strip():
+                return [res.strip()]
+            return []
+    except Exception:
+        pass
+
+    # 2. Fallback for browser mode on Windows: TopMost WinForms OpenFileDialog (Multiselect=True)
+    if os.name == "nt":
+        safe_title = (title or "选择音视频文件（支持多选）").replace("'", "''")
+        ps_script = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$owner = New-Object System.Windows.Forms.Form; "
+            "$owner.TopMost = $true; $owner.StartPosition = 'CenterScreen'; "
+            "$dlg = New-Object System.Windows.Forms.OpenFileDialog; "
+            f"$dlg.Title = '{safe_title}'; "
+            "$dlg.Multiselect = $true; "
+            "$dlg.Filter = '音视频文件|*.mp4;*.mkv;*.mov;*.webm;*.avi;*.mp3;*.wav;*.m4a;*.flac;*.ogg;*.aac|所有文件|*.*'; "
+            "if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) "
+            "{ foreach ($f in $dlg.FileNames) { [Console]::WriteLine($f) } }; "
+            "$owner.Dispose()"
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            check=False,
+            **hidden_subprocess_kwargs(),
+        )
+        return [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+
+    return []
 
 
 @router.post("/system/pick-folder", response_model=PickFolderResponse)
@@ -162,6 +215,40 @@ async def pick_local_folder(payload: PickFolderRequest = Body(default_factory=Pi
     if not chosen:
         return PickFolderResponse(path=None, cancelled=True)
     return PickFolderResponse(path=chosen, cancelled=False)
+
+
+@router.post("/system/pick-files", response_model=PickFilesResponse)
+async def pick_local_files(payload: PickFolderRequest = Body(default_factory=PickFolderRequest)) -> PickFilesResponse:
+    raw_paths = await asyncio.to_thread(_pick_files_native_sync, payload.title or "选择音视频文件（支持多选）")
+    if not raw_paths:
+        return PickFilesResponse(files=[], cancelled=True)
+    items: list[ScannedMediaFile] = []
+    for raw in raw_paths:
+        p = Path(raw)
+        if p.is_file() and p.suffix.lower() in ALLOWED_EXTENSIONS:
+            try:
+                sz = p.stat().st_size
+            except OSError:
+                sz = 0
+            items.append(ScannedMediaFile(path=str(p.resolve()), name=p.name, size_bytes=sz))
+    return PickFilesResponse(files=items, cancelled=False)
+
+
+@router.post("/system/resolve-dropped-paths", response_model=PickFilesResponse)
+async def resolve_dropped_paths(payload: dict = Body(default_factory=dict)) -> PickFilesResponse:
+    raw_paths = payload.get("paths") if isinstance(payload, dict) else []
+    if not isinstance(raw_paths, list):
+        return PickFilesResponse(files=[], cancelled=False)
+    items: list[ScannedMediaFile] = []
+    for raw in raw_paths:
+        p = Path(str(raw))
+        if p.is_file() and p.suffix.lower() in ALLOWED_EXTENSIONS:
+            try:
+                sz = p.stat().st_size
+            except OSError:
+                sz = 0
+            items.append(ScannedMediaFile(path=str(p.resolve()), name=p.name, size_bytes=sz))
+    return PickFilesResponse(files=items, cancelled=False)
 
 
 @router.get("/glossary-presets", response_model=list[GlossaryPreset])
@@ -292,6 +379,7 @@ async def create_task(
     whisper_model: Optional[str] = Form(default=None),
     whisper_language: Optional[str] = Form(default=None),
     whisper_device: Optional[str] = Form(default=None),
+    gpu_load_mode: Optional[str] = Form(default=None),
     translation_provider: Optional[str] = Form(default=None),
     translation_base_url: Optional[str] = Form(default=None),
     model: Optional[str] = Form(default=None),
@@ -300,6 +388,10 @@ async def create_task(
     glossary_notes: Optional[str] = Form(default=None),
     concurrency: Optional[int] = Form(default=None),
     smart_silence_trim: Optional[bool] = Form(default=None),
+    auto_cleanup_cache: Optional[bool] = Form(default=None),
+    auto_export_sidecar: Optional[bool] = Form(default=False),
+    sidecar_format: ExportFormat = Form(default="srt"),
+    sidecar_mode: ExportMode = Form(default="bilingual_trans_first"),
 ) -> TaskState:
     settings = _get_settings(request)
     manager = _get_manager(request)
@@ -318,6 +410,7 @@ async def create_task(
         whisper_model=whisper_model,
         whisper_language=whisper_language,
         whisper_device=whisper_device,
+        gpu_load_mode=gpu_load_mode,
         translation_provider=translation_provider,
         translation_base_url=translation_base_url,
         model=model,
@@ -326,6 +419,7 @@ async def create_task(
         glossary_notes=glossary_notes,
         concurrency=concurrency,
         smart_silence_trim=smart_silence_trim,
+        auto_cleanup_cache=auto_cleanup_cache,
     )
     _require_ready_for_processing(settings, options)
 
@@ -333,6 +427,9 @@ async def create_task(
         original_filename=filename,
         source_ext=ext,
         options=options,
+        auto_export_sidecar=bool(auto_export_sidecar),
+        sidecar_format=sidecar_format,
+        sidecar_mode=sidecar_mode,
     )
 
     try:
@@ -663,10 +760,12 @@ def _build_options_from_overrides(
     glossary_notes: Optional[str],
     concurrency: Optional[int],
     smart_silence_trim: Optional[bool] = None,
+    auto_cleanup_cache: Optional[bool] = None,
     asr_engine: Optional[str] = None,
     whisper_model: Optional[str] = None,
     whisper_language: Optional[str] = None,
     whisper_device: Optional[str] = None,
+    gpu_load_mode: Optional[str] = None,
     translation_provider: Optional[str] = None,
     translation_base_url: Optional[str] = None,
 ) -> TranslationOptions:
@@ -676,6 +775,9 @@ def _build_options_from_overrides(
     )
     eff_dev: WhisperDevice = (
         whisper_device if whisper_device in ("gpu", "cpu") else cfg.whisper_device  # type: ignore[assignment]
+    )
+    eff_load: GpuLoadMode = (
+        gpu_load_mode if gpu_load_mode in ("performance", "balanced", "quiet") else cfg.gpu_load_mode  # type: ignore[assignment]
     )
     raw_prov = (translation_provider or cfg.translation_provider or "gemini").strip().lower()
     eff_prov: TranslationProvider = (
@@ -694,12 +796,14 @@ def _build_options_from_overrides(
     )
     eff_concurrency = concurrency if concurrency is not None else cfg.concurrency
     eff_trim = smart_silence_trim if smart_silence_trim is not None else cfg.smart_silence_trim
+    eff_cleanup = auto_cleanup_cache if auto_cleanup_cache is not None else cfg.auto_cleanup_cache
 
     return TranslationOptions(
         asr_engine=eff_engine,
         whisper_model=(whisper_model or cfg.whisper_model).strip() or "large-v3-q5_0",
         whisper_language=(whisper_language or cfg.whisper_language).strip() or "auto",
         whisper_device=eff_dev,
+        gpu_load_mode=eff_load,
         translation_provider=eff_prov,
         translation_base_url=eff_base_url,
         model=eff_model,
@@ -708,6 +812,7 @@ def _build_options_from_overrides(
         glossary_notes=glossary_notes if glossary_notes is not None else cfg.glossary_notes,
         concurrency=max(1, min(3, int(eff_concurrency))),
         smart_silence_trim=bool(eff_trim),
+        auto_cleanup_cache=bool(eff_cleanup),
     )
 
 
@@ -821,6 +926,7 @@ async def import_local_batch(
         whisper_model=payload.whisper_model,
         whisper_language=payload.whisper_language,
         whisper_device=payload.whisper_device,
+        gpu_load_mode=payload.gpu_load_mode,
         translation_provider=payload.translation_provider,
         translation_base_url=payload.translation_base_url,
         model=payload.model,
@@ -829,6 +935,7 @@ async def import_local_batch(
         glossary_notes=payload.glossary_notes,
         concurrency=payload.concurrency,
         smart_silence_trim=payload.smart_silence_trim,
+        auto_cleanup_cache=payload.auto_cleanup_cache,
     )
     _require_ready_for_processing(settings, options)
 

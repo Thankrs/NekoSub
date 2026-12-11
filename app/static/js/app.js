@@ -560,6 +560,7 @@
     if (el("whisperModelSelect")) el("whisperModelSelect").value = cfg.whisper_model || "large-v3-q5_0";
     if (el("whisperLangSelect")) el("whisperLangSelect").value = cfg.whisper_language || "auto";
     if (el("whisperDeviceSelect")) el("whisperDeviceSelect").value = cfg.whisper_device || "gpu";
+    if (el("gpuLoadModeSelect")) el("gpuLoadModeSelect").value = cfg.gpu_load_mode || "performance";
     if (el("translationProviderSelect")) {
       el("translationProviderSelect").value = cfg.translation_provider || "gemini";
     }
@@ -576,12 +577,17 @@
     if (trimEl) {
       trimEl.checked = cfg.smart_silence_trim !== false;
     }
+    const cleanEl = el("autoCleanupCacheCheck");
+    if (cleanEl) {
+      cleanEl.checked = Boolean(cfg.auto_cleanup_cache);
+    }
 
     await syncEngineAndProviderUi(false);
   }
 
   function gatherTranslationOptions() {
     const trimEl = el("smartSilenceTrimCheck");
+    const cleanEl = el("autoCleanupCacheCheck");
     const engine = el("asrEngineSelect") ? el("asrEngineSelect").value : "local_whisper";
     const prov = getEffectiveProvider();
     return {
@@ -589,6 +595,7 @@
       whisper_model: el("whisperModelSelect") ? el("whisperModelSelect").value : "large-v3-q5_0",
       whisper_language: el("whisperLangSelect") ? el("whisperLangSelect").value : "auto",
       whisper_device: el("whisperDeviceSelect") ? el("whisperDeviceSelect").value : "gpu",
+      gpu_load_mode: el("gpuLoadModeSelect") ? el("gpuLoadModeSelect").value : "performance",
       translation_provider: prov,
       translation_base_url: el("translationBaseUrlInput") ? el("translationBaseUrlInput").value.trim() : "",
       model: (el("modelCustomInput").value || "").trim() || "gemini-3.5-flash-lite",
@@ -597,6 +604,7 @@
       glossary_notes: el("glossaryInput").value || "",
       concurrency: Number(el("concurrencySelect").value || 1),
       smart_silence_trim: trimEl ? Boolean(trimEl.checked) : true,
+      auto_cleanup_cache: cleanEl ? Boolean(cleanEl.checked) : false,
     };
   }
 
@@ -609,6 +617,7 @@
       whisper_model: opts.whisper_model,
       whisper_language: opts.whisper_language,
       whisper_device: opts.whisper_device,
+      gpu_load_mode: opts.gpu_load_mode,
       translation_provider: opts.translation_provider,
       translation_base_url: opts.translation_base_url,
       default_model: opts.model,
@@ -617,6 +626,7 @@
       glossary_notes: opts.glossary_notes,
       concurrency: opts.concurrency,
       smart_silence_trim: opts.smart_silence_trim,
+      auto_cleanup_cache: opts.auto_cleanup_cache,
     };
 
     try {
@@ -700,12 +710,67 @@
     });
   }
 
+  function addPendingLocalItems(items) {
+    if (!items || !items.length) return;
+    for (const item of items) {
+      if (!item || !item.path) continue;
+      const existingIdx = state.pendingFiles.findIndex(
+        (f) => f.path === item.path || (!f.path && f.name === item.name && f.size === item.size_bytes)
+      );
+      const localObj = {
+        name: item.name,
+        size: item.size_bytes || 0,
+        path: item.path,
+        isLocalPath: true,
+      };
+      if (existingIdx >= 0) {
+        state.pendingFiles[existingIdx] = localObj;
+      } else {
+        state.pendingFiles.push(localObj);
+      }
+    }
+    renderPendingFiles();
+  }
+
+  window.__onPyWebViewFilesDropped = async (paths) => {
+    if (!Array.isArray(paths) || !paths.length) return;
+    try {
+      const res = await apiJson("/api/system/resolve-dropped-paths", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths }),
+      });
+      if (res.files && res.files.length) {
+        addPendingLocalItems(res.files);
+      }
+    } catch (_) {}
+  };
+
+  async function pickMultiFilesNative() {
+    try {
+      const res = await apiJson("/api/system/pick-files", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "选择音视频文件（可按住 Ctrl / Shift 多选）" }),
+      });
+      if (!res.cancelled && res.files && res.files.length) {
+        addPendingLocalItems(res.files);
+        return;
+      }
+      if (res.cancelled) return;
+    } catch (_) {}
+    el("fileInput").click();
+  }
+
   function addPendingFiles(fileList) {
     if (!fileList || !fileList.length) return;
-    const seen = new Set(state.pendingFiles.map((f) => `${f.name}:${f.size}:${f.lastModified}`));
+    const seen = new Set(
+      state.pendingFiles.map((f) => (f.path ? `path:${f.name}:${f.size}` : `${f.name}:${f.size}:${f.lastModified}`))
+    );
     for (const file of Array.from(fileList)) {
+      const localSig = `path:${file.name}:${file.size}`;
       const sig = `${file.name}:${file.size}:${file.lastModified}`;
-      if (!seen.has(sig)) {
+      if (!seen.has(localSig) && !seen.has(sig)) {
         seen.add(sig);
         state.pendingFiles.push(file);
       }
@@ -721,6 +786,7 @@
       form.append("whisper_model", opts.whisper_model);
       form.append("whisper_language", opts.whisper_language);
       form.append("whisper_device", opts.whisper_device);
+      form.append("gpu_load_mode", opts.gpu_load_mode);
       form.append("translation_provider", opts.translation_provider);
       form.append("translation_base_url", opts.translation_base_url);
       form.append("model", opts.model);
@@ -729,6 +795,12 @@
       form.append("glossary_notes", opts.glossary_notes);
       form.append("concurrency", String(opts.concurrency));
       form.append("smart_silence_trim", String(opts.smart_silence_trim !== false));
+      form.append("auto_cleanup_cache", String(Boolean(opts.auto_cleanup_cache)));
+      const sidecarCheck = el("uploadAutoSidecarCheck");
+      const sidecarFmt = el("uploadSidecarFormatSelect");
+      form.append("auto_export_sidecar", String(sidecarCheck ? Boolean(sidecarCheck.checked) : false));
+      form.append("sidecar_format", sidecarFmt ? sidecarFmt.value || "srt" : "srt");
+      form.append("sidecar_mode", el("exportModeSelect").value || "bilingual_trans_first");
 
       const bar = el("uploadProgressBar");
       const text = el("uploadProgressText");
@@ -771,18 +843,59 @@
     const bar = el("uploadProgressBar");
     const text = el("uploadProgressText");
     const btn = el("startTaskBtn");
+    const sidecarCheck = el("uploadAutoSidecarCheck");
+    const sidecarFmt = el("uploadSidecarFormatSelect");
+    const wantSidecar = sidecarCheck ? Boolean(sidecarCheck.checked) : true;
+    const fmt = sidecarFmt ? sidecarFmt.value || "srt" : "srt";
 
-    wrap.classList.remove("hidden");
-    bar.style.width = "0%";
-    text.textContent = `准备上传 ${files.length} 个文件...`;
+    const localItems = files.filter((f) => f && f.isLocalPath && f.path);
+    const uploadItems = files.filter((f) => !(f && f.isLocalPath && f.path));
+
+    if (uploadItems.length) {
+      wrap.classList.remove("hidden");
+      bar.style.width = "0%";
+      text.textContent = `准备上传 ${uploadItems.length} 个文件...`;
+    }
     btn.disabled = true;
 
     let firstCreated = null;
     let successCount = 0;
 
     try {
-      for (let i = 0; i < files.length; i++) {
-        const task = await uploadSingleFile(files[i], opts, i, files.length);
+      if (localItems.length) {
+        const createdLocal = await apiJson("/api/batch/import-local", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            file_paths: localItems.map((x) => x.path),
+            auto_export_sidecar: wantSidecar,
+            sidecar_format: fmt,
+            sidecar_mode: el("exportModeSelect").value || "bilingual_trans_first",
+            asr_engine: opts.asr_engine,
+            whisper_model: opts.whisper_model,
+            whisper_language: opts.whisper_language,
+            whisper_device: opts.whisper_device,
+            gpu_load_mode: opts.gpu_load_mode,
+            translation_provider: opts.translation_provider,
+            translation_base_url: opts.translation_base_url,
+            model: opts.model,
+            target_language: opts.target_language,
+            translation_style: opts.translation_style,
+            glossary_notes: opts.glossary_notes,
+            concurrency: opts.concurrency,
+            smart_silence_trim: opts.smart_silence_trim,
+            auto_cleanup_cache: opts.auto_cleanup_cache,
+          }),
+        });
+        successCount += createdLocal.length;
+        if (!firstCreated && createdLocal.length) {
+          firstCreated = createdLocal[0];
+          openTask(firstCreated.task_id, firstCreated);
+        }
+      }
+
+      for (let i = 0; i < uploadItems.length; i++) {
+        const task = await uploadSingleFile(uploadItems[i], opts, i, uploadItems.length);
         successCount += 1;
         if (!firstCreated) {
           firstCreated = task;
@@ -794,7 +907,7 @@
       renderPendingFiles();
       showToast(
         successCount === 1
-          ? "上传成功，开始处理任务"
+          ? "已开始处理任务"
           : `已成功将 ${successCount} 个文件加入顺序处理队列`,
         "success"
       );
@@ -802,8 +915,6 @@
     } catch (err) {
       showToast(err.message, "error");
       if (successCount > 0) {
-        state.pendingFiles = files.slice(successCount);
-        renderPendingFiles();
         await Promise.all([refreshTaskHistory(), refreshQueueStatus()]);
       }
     } finally {
@@ -1093,6 +1204,7 @@
           whisper_model: opts.whisper_model,
           whisper_language: opts.whisper_language,
           whisper_device: opts.whisper_device,
+          gpu_load_mode: opts.gpu_load_mode,
           translation_provider: opts.translation_provider,
           translation_base_url: opts.translation_base_url,
           model: opts.model,
@@ -1101,6 +1213,7 @@
           glossary_notes: opts.glossary_notes,
           concurrency: opts.concurrency,
           smart_silence_trim: opts.smart_silence_trim,
+          auto_cleanup_cache: opts.auto_cleanup_cache,
         }),
       });
       showToast(`已免复制导入 ${created.length} 个文件并加入顺序队列`, "success");
@@ -1380,6 +1493,7 @@
         renderTask(task);
         if (["completed", "partial_failed", "failed"].includes(task.stage)) {
           refreshTaskHistory();
+          refreshCacheStats();
         }
       } catch (_) {}
     };
@@ -2255,11 +2369,11 @@
     const dropZone = el("dropZone");
     const fileInput = el("fileInput");
 
-    dropZone.addEventListener("click", () => fileInput.click());
+    dropZone.addEventListener("click", () => pickMultiFilesNative());
     dropZone.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
-        fileInput.click();
+        pickMultiFilesNative();
       }
     });
     dropZone.addEventListener("dragover", (ev) => {

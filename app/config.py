@@ -16,6 +16,7 @@ from app.models import (
     ConfigPayload,
     ConfigResponse,
     GlossaryPreset,
+    GpuLoadMode,
     ProviderPublicInfo,
     TranslationProvider,
     WhisperDevice,
@@ -287,6 +288,10 @@ class SettingsManager:
         whisper_language = str(saved.get("whisper_language") or "auto").strip() or "auto"
         raw_dev = str(saved.get("whisper_device") or "gpu").strip().lower()
         whisper_device: WhisperDevice = "cpu" if raw_dev == "cpu" else "gpu"
+        raw_load = str(saved.get("gpu_load_mode") or "performance").strip().lower()
+        gpu_load_mode: GpuLoadMode = (
+            raw_load if raw_load in ("performance", "balanced", "quiet") else "performance"  # type: ignore[assignment]
+        )
 
         raw_prov = str(saved.get("translation_provider") or "gemini").strip().lower()
         translation_provider: TranslationProvider = (
@@ -340,6 +345,7 @@ class SettingsManager:
             concurrency = 1
         concurrency = max(1, min(3, concurrency))
         smart_silence_trim = bool(saved.get("smart_silence_trim", True))
+        auto_cleanup_cache = bool(saved.get("auto_cleanup_cache", False))
 
         return ConfigResponse(
             has_api_key=bool(active_key) or not active_info.needs_api_key,
@@ -348,6 +354,7 @@ class SettingsManager:
             whisper_model=whisper_model,
             whisper_language=whisper_language,
             whisper_device=whisper_device,
+            gpu_load_mode=gpu_load_mode,
             translation_provider=translation_provider,
             translation_base_url=translation_base_url,
             default_model=default_model,
@@ -356,6 +363,7 @@ class SettingsManager:
             glossary_notes=glossary_notes,
             concurrency=concurrency,
             smart_silence_trim=smart_silence_trim,
+            auto_cleanup_cache=auto_cleanup_cache,
             providers_status=providers_status,
         )
 
@@ -399,6 +407,11 @@ class SettingsManager:
         saved["whisper_model"] = payload.whisper_model.strip() or "large-v3-q5_0"
         saved["whisper_language"] = payload.whisper_language.strip() or "auto"
         saved["whisper_device"] = "cpu" if payload.whisper_device == "cpu" else "gpu"
+        saved["gpu_load_mode"] = (
+            payload.gpu_load_mode
+            if payload.gpu_load_mode in ("performance", "balanced", "quiet")
+            else "performance"
+        )
         saved["translation_provider"] = prov
         saved["translation_base_url"] = clean_base_url
         saved["default_model"] = clean_model
@@ -407,6 +420,7 @@ class SettingsManager:
         saved["glossary_notes"] = payload.glossary_notes or ""
         saved["concurrency"] = max(1, min(3, int(payload.concurrency)))
         saved["smart_silence_trim"] = bool(payload.smart_silence_trim)
+        saved["auto_cleanup_cache"] = bool(payload.auto_cleanup_cache)
 
         if prov == "gemini":
             _write_env_key(self.env_file, "DEFAULT_MODEL", clean_model)

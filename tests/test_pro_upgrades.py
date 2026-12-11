@@ -196,3 +196,80 @@ def test_glossary_presets_folder_picker_and_remembered_export_dir(tmp_path: Path
     )
     assert r_exp.status_code == 200
     assert client.get("/api/batch/default-export-dir").json()["default_output_dir"] == str(custom_export.resolve())
+
+
+def test_hidden_subprocess_kwargs_gpu_load_mode_and_auto_cleanup(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import os
+    from app.api import routes as api_routes
+    from app.models import ConfigPayload, RawSubtitleItem
+    from app.services import gemini_service
+    from app.services.proc_utils import hidden_subprocess_kwargs
+
+    # 1. Verify Windows hidden subprocess flags never include DETACHED_PROCESS
+    kw_idle = hidden_subprocess_kwargs("idle")
+    assert kw_idle["stdin"] == subprocess.DEVNULL
+    if os.name == "nt":
+        assert kw_idle["creationflags"] & subprocess.CREATE_NO_WINDOW
+        assert not (kw_idle["creationflags"] & getattr(subprocess, "DETACHED_PROCESS", 0x8))
+        assert kw_idle["startupinfo"].wShowWindow == subprocess.SW_HIDE
+
+    # 2. Verify gpu_load_mode & auto_cleanup_cache persistence
+    app = create_app(data_dir=tmp_path / "data", env_file=tmp_path / ".env")
+    manager = app.state.task_manager
+    client = TestClient(app)
+
+    r_cfg = client.post(
+        "/api/config",
+        json={
+            "api_key": "AIzaAutoCleanTest",
+            "gpu_load_mode": "balanced",
+            "auto_cleanup_cache": True,
+        },
+    )
+    assert r_cfg.status_code == 200
+    assert r_cfg.json()["gpu_load_mode"] == "balanced"
+    assert r_cfg.json()["auto_cleanup_cache"] is True
+
+    # 3. Verify pick-files and resolve-dropped-paths
+    sample_vid = tmp_path / "movie.mp4"
+    sample_vid.write_bytes(b"video-bytes")
+    monkeypatch.setattr(api_routes, "_pick_files_native_sync", lambda title: [str(sample_vid)])
+    r_pf = client.post("/api/system/pick-files", json={"title": "选文件"})
+    assert r_pf.status_code == 200
+    assert r_pf.json()["files"][0]["name"] == "movie.mp4"
+
+    r_drop = client.post("/api/system/resolve-dropped-paths", json={"paths": [str(sample_vid), str(tmp_path / "note.txt")]})
+    assert r_drop.status_code == 200
+    assert len(r_drop.json()["files"]) == 1
+
+    # 4. Verify auto_cleanup_cache deletes temp media right after task completes while keeping subtitles + sidecar
+    st, src_copy = manager.create_task(
+        "auto_clean.mp4",
+        ".mp4",
+        TranslationOptions(asr_engine="gemini_audio", auto_cleanup_cache=True),
+        auto_export_sidecar=True,
+        sidecar_format="srt",
+    )
+    src_copy.write_bytes(b"V" * 40_000)
+    t_dir = manager._task_dir(st.task_id)
+    (t_dir / "audio.mp3").write_bytes(b"A" * 20_000)
+    (t_dir / "chunks" / "chunk_000.mp3").write_bytes(b"C" * 10_000)
+    st.duration_ms = 5_000
+    st.chunks = [ChunkMeta(index=0, offset_ms=0, end_ms=5_000, duration_ms=5_000, filename="chunk_000.mp3")]
+    manager._save_state(st)
+
+    async def fake_transcribe(api_key, chunk_path, chunk_duration_ms, options, on_retry=None):
+        return [RawSubtitleItem(start_ms=0, end_ms=2000, original="Done", translation="完成")]
+
+    monkeypatch.setattr(gemini_service, "transcribe_and_translate_chunk", fake_transcribe)
+    asyncio.run(manager.run_task(st.task_id))
+
+    after = manager.get_task(st.task_id)
+    assert after.stage == "completed"
+    assert len(after.subtitles) == 1
+    assert not src_copy.exists()
+    assert not (t_dir / "audio.mp3").exists()
+    assert not (t_dir / "chunks" / "chunk_000.mp3").exists()
+    assert after.sidecar_exported_path is not None
+    assert Path(after.sidecar_exported_path).is_file()

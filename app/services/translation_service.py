@@ -19,15 +19,11 @@ from app.models import SubtitleSegment, TranslationOptions
 from app.services import gemini_service
 from app.services.error_translator import diagnose_error
 from app.services.gemini_service import GeminiServiceError, RetryCallback, UsageCallback
+from app.services.proc_utils import hidden_subprocess_kwargs
 
 _THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 _LINE_PAIR_RE = re.compile(r"^\s*#?(\d+)\s*[|｜:\t]\s*(.+?)\s*$")
-_DETACHED_FLAGS = (
-    (getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0))
-    if os.name == "nt"
-    else 0
-)
 
 
 def _ollama_origin(base_url: str) -> Optional[str]:
@@ -76,7 +72,7 @@ async def ensure_ollama_running(base_url: str) -> bool:
             [exe, "serve"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=_DETACHED_FLAGS,
+            **hidden_subprocess_kwargs(),
         )
     except OSError:
         return False

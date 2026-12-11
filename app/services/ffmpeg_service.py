@@ -11,6 +11,7 @@ from typing import Optional
 
 from app.models import ChunkMeta, ChunkTimeSegment, SystemStatusResponse
 from app.services.error_translator import humanize_error_text
+from app.services.proc_utils import hidden_subprocess_kwargs
 
 SILENCE_START_RE = re.compile(r"silence_start:\s*(-?\d+(?:\.\d+)?)")
 SILENCE_END_RE = re.compile(r"silence_end:\s*(-?\d+(?:\.\d+)?)")
@@ -21,7 +22,6 @@ MIN_CHUNK_MS = 300_000        # 5 minutes
 MAX_CHUNK_MS = 480_000        # 8 minutes
 TARGET_CHUNK_MS = 360_000     # 6 minutes
 MIN_TAIL_MS = 30_000          # Avoid tiny <30s trailing chunk
-_SUBPROCESS_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
 class FFmpegNotFoundError(RuntimeError):
@@ -86,6 +86,16 @@ def find_ffmpeg_binaries() -> tuple[Optional[str], Optional[str]]:
     if not ffprobe_path:
         ffprobe_path = shutil.which("ffprobe")
 
+    if ffmpeg_path:
+        try:
+            ffmpeg_path = str(Path(ffmpeg_path).resolve())
+        except OSError:
+            pass
+    if ffprobe_path:
+        try:
+            ffprobe_path = str(Path(ffprobe_path).resolve())
+        except OSError:
+            pass
     return ffmpeg_path, ffprobe_path
 
 
@@ -105,7 +115,7 @@ def get_ffmpeg_status() -> SystemStatusResponse:
                 errors="replace",
                 timeout=10,
                 check=False,
-                creationflags=_SUBPROCESS_FLAGS,
+                **hidden_subprocess_kwargs(),
             )
             if proc.returncode == 0:
                 installed = True
@@ -137,6 +147,16 @@ def _require_ffmpeg() -> tuple[str, Optional[str]]:
         raise FFmpegNotFoundError(
             "未检测到 FFmpeg。请在 Windows 终端运行 `winget install Gyan.FFmpeg` 安装后重试。"
         )
+    if ffmpeg_path:
+        try:
+            ffmpeg_path = str(Path(ffmpeg_path).resolve())
+        except OSError:
+            pass
+    if ffprobe_path:
+        try:
+            ffprobe_path = str(Path(ffprobe_path).resolve())
+        except OSError:
+            pass
     return ffmpeg_path, ffprobe_path
 
 
@@ -162,7 +182,7 @@ def probe_duration_ms(media_path: Path) -> int:
             errors="replace",
             timeout=30,
             check=False,
-            creationflags=_SUBPROCESS_FLAGS,
+            **hidden_subprocess_kwargs(),
         )
         if proc.returncode == 0:
             raw = (proc.stdout or "").strip()
@@ -181,7 +201,7 @@ def probe_duration_ms(media_path: Path) -> int:
         errors="replace",
         timeout=30,
         check=False,
-        creationflags=_SUBPROCESS_FLAGS,
+        **hidden_subprocess_kwargs(),
     )
     match = FFMPEG_DURATION_RE.search(proc.stderr or "")
     if match:
@@ -225,7 +245,7 @@ def extract_and_compress_audio(input_path: Path, output_mp3_path: Path) -> int:
         errors="replace",
         timeout=1800,
         check=False,
-        creationflags=_SUBPROCESS_FLAGS,
+        **hidden_subprocess_kwargs(),
     )
     if proc.returncode != 0 or not output_mp3_path.exists():
         detail = (proc.stderr or proc.stdout or "未知错误").strip()
@@ -292,7 +312,7 @@ def detect_silences(audio_mp3_path: Path, total_duration_ms: int) -> list[tuple[
         errors="replace",
         timeout=600,
         check=False,
-        creationflags=_SUBPROCESS_FLAGS,
+        **hidden_subprocess_kwargs(),
     )
     if proc.returncode != 0:
         # Return empty list to gracefully allow deterministic fallback chunking
@@ -477,7 +497,7 @@ def slice_audio_chunks(
             errors="replace",
             timeout=600,
             check=False,
-            creationflags=_SUBPROCESS_FLAGS,
+            **hidden_subprocess_kwargs(),
         )
         if proc.returncode != 0 or not dest.exists():
             detail = (proc.stderr or proc.stdout or "切片失败").strip()
@@ -717,7 +737,7 @@ def slice_compacted_audio_chunks(
             errors="replace",
             timeout=600,
             check=False,
-            creationflags=_SUBPROCESS_FLAGS,
+            **hidden_subprocess_kwargs(),
         )
         if proc.returncode != 0 or not dest.exists():
             detail = (proc.stderr or proc.stdout or "切片失败").strip()
@@ -825,7 +845,7 @@ def export_video_with_subtitles(
             errors="replace",
             timeout=3600,
             check=False,
-            creationflags=_SUBPROCESS_FLAGS,
+            **hidden_subprocess_kwargs(),
         )
         if proc.returncode != 0 or not output_video.exists():
             detail = (proc.stderr or proc.stdout or "视频字幕合成失败").strip()

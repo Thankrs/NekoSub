@@ -12,6 +12,8 @@ AsrEngine = Literal["local_whisper", "gemini_audio"]
 
 WhisperDevice = Literal["gpu", "cpu"]
 
+GpuLoadMode = Literal["performance", "balanced", "quiet"]
+
 TranslationProvider = Literal[
     "gemini",
     "deepseek",
@@ -127,6 +129,7 @@ class TranslationOptions(BaseModel):
     whisper_model: str = "large-v3-q5_0"
     whisper_language: str = "auto"
     whisper_device: WhisperDevice = "gpu"
+    gpu_load_mode: GpuLoadMode = "performance"
     translation_provider: TranslationProvider = "gemini"
     translation_base_url: str = ""
     model: str = "gemini-3.5-flash"
@@ -135,6 +138,7 @@ class TranslationOptions(BaseModel):
     glossary_notes: str = ""
     concurrency: int = Field(default=1, ge=1, le=3)
     smart_silence_trim: bool = True
+    auto_cleanup_cache: bool = False
 
 
 class TaskState(BaseModel):
@@ -206,6 +210,7 @@ class ConfigPayload(BaseModel):
     whisper_model: str = "large-v3-q5_0"
     whisper_language: str = "auto"
     whisper_device: WhisperDevice = "gpu"
+    gpu_load_mode: GpuLoadMode = "performance"
     translation_provider: TranslationProvider = "gemini"
     translation_base_url: str = ""
     default_model: str = "gemini-3.5-flash"
@@ -214,6 +219,7 @@ class ConfigPayload(BaseModel):
     glossary_notes: str = ""
     concurrency: int = Field(default=1, ge=1, le=3)
     smart_silence_trim: bool = True
+    auto_cleanup_cache: bool = False
 
 
 class ConfigResponse(BaseModel):
@@ -225,6 +231,7 @@ class ConfigResponse(BaseModel):
     whisper_model: str = "large-v3-q5_0"
     whisper_language: str = "auto"
     whisper_device: WhisperDevice = "gpu"
+    gpu_load_mode: GpuLoadMode = "performance"
     translation_provider: TranslationProvider = "gemini"
     translation_base_url: str = ""
     default_model: str
@@ -233,6 +240,7 @@ class ConfigResponse(BaseModel):
     glossary_notes: str
     concurrency: int
     smart_silence_trim: bool = True
+    auto_cleanup_cache: bool = False
     providers_status: dict[str, ProviderPublicInfo] = Field(default_factory=dict)
 
 
@@ -294,6 +302,7 @@ class RetryTaskRequest(BaseModel):
     whisper_model: Optional[str] = None
     whisper_language: Optional[str] = None
     whisper_device: Optional[WhisperDevice] = None
+    gpu_load_mode: Optional[GpuLoadMode] = None
     translation_provider: Optional[TranslationProvider] = None
     translation_base_url: Optional[str] = None
     model: Optional[str] = None
@@ -359,6 +368,7 @@ class LocalBatchImportRequest(BaseModel):
     whisper_model: Optional[str] = None
     whisper_language: Optional[str] = None
     whisper_device: Optional[WhisperDevice] = None
+    gpu_load_mode: Optional[GpuLoadMode] = None
     translation_provider: Optional[TranslationProvider] = None
     translation_base_url: Optional[str] = None
     model: Optional[str] = None
@@ -367,6 +377,7 @@ class LocalBatchImportRequest(BaseModel):
     glossary_notes: Optional[str] = None
     concurrency: Optional[int] = Field(default=None, ge=1, le=3)
     smart_silence_trim: Optional[bool] = None
+    auto_cleanup_cache: Optional[bool] = None
 
 
 class BatchFolderExportRequest(BaseModel):
@@ -454,6 +465,13 @@ class PickFolderResponse(BaseModel):
     """Result of the native Windows folder picker."""
 
     path: Optional[str] = None
+    cancelled: bool = False
+
+
+class PickFilesResponse(BaseModel):
+    """Result of the native Windows multi-file picker."""
+
+    files: list[ScannedMediaFile] = Field(default_factory=list)
     cancelled: bool = False
 
 

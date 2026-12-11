@@ -133,6 +133,19 @@
               </div>
               <span id="uploadProgressText" class="progress-text">上传中 0%</span>
             </div>
+
+            <div class="sidecar-row">
+              <label class="checkbox-label">
+                <input type="checkbox" id="uploadAutoSidecarCheck" checked />
+                <span>完成后在原视频同目录自动生成字幕</span>
+              </label>
+              <select id="uploadSidecarFormatSelect" class="select-compact" title="自动导出格式">
+                <option value="srt" selected>.srt</option>
+                <option value="vtt">.vtt</option>
+                <option value="txt">.txt</option>
+              </select>
+            </div>
+
             <button type="button" id="startTaskBtn" class="btn btn-primary btn-block" disabled>
               开始批量提取并翻译
             </button>
@@ -248,6 +261,15 @@
                 </select>
               </div>
             </div>
+
+            <div class="form-group">
+              <label for="gpuLoadModeSelect">🌡️ 显卡负载 / 静音温控档位（本地模型有效）</label>
+              <select id="gpuLoadModeSelect">
+                <option value="performance">🚀 满血极速（默认 · 全速连续运行）</option>
+                <option value="balanced">🌿 均衡护卡（低优先级 + 片间冷却 4s · 边干活边挂机推荐）</option>
+                <option value="quiet">🧊 静音低温（空闲优先级 + 片间冷却 10s · 夜间轻载挂机）</option>
+              </select>
+            </div>
           </div>
 
           <div class="form-group" id="translationProviderGroup">
@@ -357,6 +379,13 @@
             <label class="checkbox-label eco-toggle-box" for="smartSilenceTrimCheck">
               <input type="checkbox" id="smartSilenceTrimCheck" checked />
               <span>⚡ 智能省流模式（自动裁剪长静音并精准还原时间轴，大幅省 Token 与调用次数）</span>
+            </label>
+          </div>
+
+          <div class="form-group">
+            <label class="checkbox-label eco-toggle-box" for="autoCleanupCacheCheck">
+              <input type="checkbox" id="autoCleanupCacheCheck" />
+              <span>🧹 任务完成后自动清理临时缓存（自动删除复制的音视频与切片，完整保留字幕记录）</span>
             </label>
           </div>
 
@@ -680,6 +709,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/js/app.js?v=9"></script>
+  <script src="/static/js/app.js?v=10"></script>
 </body>
 </html>

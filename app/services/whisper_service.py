@@ -18,8 +18,7 @@ import httpx
 from app.config import DATA_DIR
 from app.models import RawSubtitleItem, TranslationOptions, WhisperModelInfo, WhisperStatusResponse
 from app.services.error_translator import humanize_error_text
-
-_SUBPROCESS_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+from app.services.proc_utils import hidden_subprocess_kwargs
 
 WHISPER_ENGINE_ZIP_URL = (
     "https://github.com/lemonade-sdk/whisper.cpp-rocm/releases/download/v1.8.4/"
@@ -110,7 +109,7 @@ def _probe_vulkan_gpu(cli_path: Path) -> tuple[bool, Optional[str]]:
             errors="replace",
             timeout=10,
             check=False,
-            creationflags=_SUBPROCESS_FLAGS,
+            **hidden_subprocess_kwargs(),
         )
         combined = f"{proc.stderr or ''}\n{proc.stdout or ''}"
         m = _VULKAN_DEV_RE.search(combined)
@@ -492,6 +491,12 @@ def _run_whisper_cli_sync(
         except OSError:
             pass
 
+    priority = "normal"
+    if options.gpu_load_mode == "balanced":
+        priority = "below_normal"
+    elif options.gpu_load_mode == "quiet":
+        priority = "idle"
+
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL,
@@ -499,7 +504,7 @@ def _run_whisper_cli_sync(
         text=True,
         encoding="utf-8",
         errors="replace",
-        creationflags=_SUBPROCESS_FLAGS,
+        **hidden_subprocess_kwargs(priority=priority),
     )
 
     stderr_tail: list[str] = []

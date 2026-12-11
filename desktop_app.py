@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import inspect
+import json
 import socket
 import sys
 import threading
@@ -135,7 +136,7 @@ def main() -> int:
             import webview
 
             webview.settings["ALLOW_DOWNLOADS"] = True
-            webview.create_window(
+            win = webview.create_window(
                 "🌸 喵音字幕工坊 - Gemini 音视频字幕提取与 AI 翻译",
                 base_url,
                 width=1380,
@@ -143,6 +144,29 @@ def main() -> int:
                 min_size=(960, 640),
                 text_select=True,
             )
+
+            def _bind_native_drop(window) -> None:
+                def _on_drop(ev) -> None:
+                    files = ((ev or {}).get("dataTransfer") or {}).get("files") or []
+                    paths = [
+                        str(item.get("pywebviewFullPath"))
+                        for item in files
+                        if isinstance(item, dict) and item.get("pywebviewFullPath")
+                    ]
+                    if paths:
+                        payload_js = json.dumps(paths, ensure_ascii=False)
+                        try:
+                            window.evaluate_js(
+                                f"window.__onPyWebViewFilesDropped && window.__onPyWebViewFilesDropped({payload_js});"
+                            )
+                        except Exception:
+                            pass
+
+                try:
+                    window.dom.document.events.drop += _on_drop
+                except Exception:
+                    pass
+
             profile_dir = DATA_DIR / "webview_profile"
             profile_dir.mkdir(parents=True, exist_ok=True)
             icon_path = STATIC_DIR / "img" / "mascot.ico"
@@ -155,7 +179,7 @@ def main() -> int:
             if icon_path.is_file() and "icon" in inspect.signature(webview.start).parameters:
                 start_kwargs["icon"] = str(icon_path)
 
-            webview.start(**start_kwargs)
+            webview.start(_bind_native_drop, win, **start_kwargs)
         except Exception as exc:
             print(f"WebView2 fallback to browser mode: {exc}", file=sys.stderr)
             _run_browser_mode(base_url)
